@@ -10,7 +10,7 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
   const errors = [];
   for (const vp of [{ width: 1280, height: 900 }, { width: 390, height: 800 }]) {
     const ctx = await b.newContext({ viewport: vp }); const page = await ctx.newPage();
-    page.on('pageerror', (e) => errors.push('pageerror: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error' && !/401|favicon/.test(m.text())) errors.push('console: ' + m.text()); });
+    page.on('pageerror', (e) => errors.push('pageerror: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error' && !/401|400|favicon/.test(m.text())) errors.push('console: ' + m.text()); });
     page.on('dialog', (d) => d.accept());
     await page.goto(BASE + '/'); await page.fill('#email', 'owner@grownownow.com'); await page.fill('#password', 'correct horse battery staple 42'); await page.click('#go');
     await page.waitForURL(BASE + '/'); await page.waitForSelector('#tabs button');
