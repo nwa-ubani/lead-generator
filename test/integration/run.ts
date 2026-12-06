@@ -542,8 +542,174 @@ async function suite() {
     for (const f of ['app.js', 'platform.js', 'integrations.js', 'outreach.js', 'conversations.js', 'styles.css', 'login.js']) assert.equal((await req('GET', '/' + f, undefined, { cookie: null })).status, 200, f);
     const home = await req('GET', '/'); assert.match(home.text, /integrations\.js\?v=[a-f0-9]{10}/); assert.match(home.text, /conversations\.js/);
     assert.equal((await req('GET', '/', undefined, { cookie: null })).status, 302);
-    const app = (await req('GET', '/app.js')).text; assert.match(app, /'Offer & settings','Integrations','Outreach','Conversations','Autopilot'/);
+    const app = (await req('GET', '/app.js')).text; assert.match(app, /'Offer & settings','Offers','Integrations','Outreach','Conversations','Autopilot'/);
   });
+  // ---------- L. Multiple offers ----------
+  console.log('\nL. Multiple offers drive discovery, scoring, qualification, drafting and recommendations');
+  sql('DELETE FROM search_usage'); await ctl(TP, 'reset'); await ctl(TP, 'set', { extras: true }); await settings({ discovery_credit_budget: '12', tavily_daily_limit: '20' });
+  const offerList = async () => (await ok('GET', '/api/offers')).offers as any[];
+  const offerNamed = async (s: string) => { const o = (await offerList()).find((x) => x.name.startsWith(s)); assert.ok(o, 'offer ' + s); return o; };
+  const editOffer = async (s: string, patch: Record<string, any>) => { const o = await offerNamed(s); await ok('PUT', '/api/offers/' + o.id, { ...o, ...patch }); return o.id as number; };
+  const plan = (body: Record<string, any>) => ok('POST', '/api/discovery/preview', body);
+
+  await test('Offers can be created, validated, edited, paused, activated and deleted', async () => {
+    assert.equal((await req('POST', '/api/offers', {})).status, 400);
+    const noPhrase = await req('POST', '/api/offers', { name: 'Temp A', status: 'active' }); assert.equal(noPhrase.status, 400); assert.match(noPhrase.json.error, /search phrase/i);
+    assert.equal((await req('POST', '/api/offers', { name: 'Temp A', status: 'paused', currency: 'XXX' })).status, 400);
+    const paused = await ok('POST', '/api/offers', { name: 'Temp A', status: 'paused' }); assert.ok(paused.id);
+    assert.equal((await req('POST', `/api/offers/${paused.id}/status`, { status: 'active' })).status, 400, 'cannot activate without search phrases');
+    assert.equal((await req('POST', '/api/offers', { name: 'temp a', searchPhrases: 'x' })).status, 409, 'unique name');
+    await ok('PUT', '/api/offers/' + paused.id, { name: 'Temp A', searchPhrases: 'alpha beta\ngamma', priceFrom: 100, minDeal: 50, depositPct: 30, proofUrls: 'https://example.com/work' });
+    await ok('POST', `/api/offers/${paused.id}/status`, { status: 'active' });
+    let o = (await offerList()).find((x) => x.id === paused.id); assert.equal(o.status, 'active'); assert.deepEqual(o.searchPhrases, ['alpha beta', 'gamma']); assert.equal(o.depositPct, 30);
+    await ok('POST', `/api/offers/${paused.id}/status`, { status: 'paused' }); assert.equal((await offerList()).find((x) => x.id === paused.id).status, 'paused');
+    await ok('DELETE', '/api/offers/' + paused.id); assert.ok(!(await offerList()).some((x) => x.id === paused.id));
+  });
+  await test('GrowNowNow starter offers load once, are independent, active, and carry no invented prices or proof', async () => {
+    assert.equal((await ok('POST', '/api/offers/seed-grownownow', {})).added, 6); assert.equal((await ok('POST', '/api/offers/seed-grownownow', {})).added, 0);
+    const l = await offerList(); assert.equal(l.length, 6); assert.ok(l.every((o) => o.status === 'active' && o.searchPhrases.length >= 3 && o.priceFrom === 0 && o.proof === ''));
+    for (const n of ['Freelance writing and proofreading', 'Product-led SEO and blog content', 'Website copy and product positioning', 'Email marketing and conversion copywriting', 'Lifecycle marketing and customer retention', 'Marketing automation and customer engagement consulting']) assert.ok(l.some((o) => o.name === n), n);
+    assert.ok(l[0].readiness.some((w: string) => /starting price/.test(w)));
+  });
+  await test('Owner completes the offers (prices, deal types, delivery, proof) and the extended business profile saves', async () => {
+    await editOffer('Freelance writing', { priceFrom: 150, minDeal: 100, currency: 'USD', deliveryTime: '3 days', dealType: 'one_off', weeklyCapacity: '5 projects' });
+    await editOffer('Email marketing', { priceFrom: 1000, minDeal: 800, currency: 'USD', deliveryTime: '1 week', dealType: 'either', proof: 'Wrote onboarding emails for a payments startup\nGrew a client list by 40%', proofUrls: ['https://grownownow.com/work'] });
+    await editOffer('Lifecycle', { priceFrom: 3000, minDeal: 2000, currency: 'USD', deliveryTime: '1 month', dealType: 'retainer' });
+    await editOffer('Product-led SEO', { priceFrom: 600, minDeal: 400, currency: 'USD', deliveryTime: '2 weeks', dealType: 'either' });
+    await editOffer('Website copy', { priceFrom: 900, minDeal: 600, currency: 'USD', deliveryTime: '2 weeks', dealType: 'one_off' });
+    await editOffer('Marketing automation', { priceFrom: 1500, minDeal: 1000, currency: 'USD', deliveryTime: '3 weeks', dealType: 'either' });
+    await ok('PUT', '/api/profile', { business: 'GrowNowNow', website: 'https://grownownow.com/retention', location: 'Lagos, Nigeria', markets: ['Nigeria', 'United Kingdom'], portfolioUrls: ['https://grownownow.com/portfolio'], competitors: ['rivalwriters.example', 'Some Agency'], brandVoice: 'Professional and polite', credentials: 'Founder with 8 years of lifecycle writing experience' });
+    const p = await ok('GET', '/api/profile'); assert.equal(p.location, 'Lagos, Nigeria'); assert.deepEqual(p.markets, ['Nigeria', 'United Kingdom']); assert.deepEqual(p.competitors, ['rivalwriters.example', 'Some Agency']); assert.equal(p.brandVoice, 'Professional and polite');
+    assert.ok(p.services.length > 0 && p.excludeDomains.includes('upwork.com'), 'original profile fields are kept');
+  });
+  await test('Discovery plan: every active offer is searched with its own phrases, no credits are spent, markets shape the queries', async () => {
+    const used = (await ok('GET', '/api/dashboard')).search.used; const calls0 = (await ctlGet(TP, 'state')).calls.length;
+    const r = await plan({}); const offers = await offerList(); assert.equal(r.usingOffers, true); assert.equal(r.offers.length, 6); assert.ok(r.credits <= 12 && r.credits >= 6);
+    for (const po of r.offers) { const o = offers.find((x) => x.id === po.id); assert.ok(po.queries.length >= 1); for (const qy of po.queries) assert.ok(o.searchPhrases.some((s: string) => qy.includes(s)), `"${qy}" is not built from ${o.name} phrases`); }
+    assert.ok(r.offers.flatMap((o: any) => o.queries).some((qy: string) => /Nigeria|United Kingdom/.test(qy)), 'markets appear in queries');
+    assert.equal((await ok('GET', '/api/dashboard')).search.used, used); assert.equal((await ctlGet(TP, 'state')).calls.length, calls0, 'preview made no Tavily call');
+  });
+  await test('Paused offers are not searched; selecting offers restricts the plan', async () => {
+    const auto = await offerNamed('Marketing automation'); await ok('POST', `/api/offers/${auto.id}/status`, { status: 'paused' });
+    let r = await plan({}); assert.ok(!r.offers.some((o: any) => o.id === auto.id)); assert.equal(r.offers.length, 5);
+    await ok('POST', `/api/offers/${auto.id}/status`, { status: 'active' });
+    const pr = await offerNamed('Freelance writing'), li = await offerNamed('Lifecycle'); r = await plan({ offer_ids: [pr.id, li.id] }); assert.deepEqual(r.offers.map((o: any) => o.id).sort(), [pr.id, li.id].sort());
+  });
+  await test('Goal and prioritisation change how credits are split: cash favours quick one-off work, long-term favours retainers', async () => {
+    const pr = await offerNamed('Freelance writing'), li = await offerNamed('Lifecycle'); const credits = (r: any, id: number) => r.offers.find((o: any) => o.id === id).credits;
+    const cash = await plan({ offer_ids: [pr.id, li.id], strategy: 'immediate_cash' }), long = await plan({ offer_ids: [pr.id, li.id], strategy: 'long_term' }), prio = await plan({ offer_ids: [pr.id, li.id], strategy: 'balanced', prioritize_ids: [li.id] });
+    assert.ok(credits(cash, pr.id) > credits(cash, li.id)); assert.ok(credits(long, li.id) > credits(long, pr.id)); assert.ok(credits(prio, li.id) > credits(prio, pr.id)); assert.ok(prio.offers.find((o: any) => o.id === li.id).prioritized);
+  });
+  await test('Pausing every offer stops discovery instead of falling back to the old services list', async () => {
+    const all = await offerList(); for (const o of all) await ok('POST', `/api/offers/${o.id}/status`, { status: 'paused' });
+    const calls0 = (await ctlGet(TP, 'state')).calls.length; const r = await ok('POST', '/api/discovery/run', {}); assert.equal(r.creditsUsed, 0); assert.match(r.stoppedEarly, /No active offers/); assert.equal((await ctlGet(TP, 'state')).calls.length, calls0);
+    for (const o of all) await ok('POST', `/api/offers/${o.id}/status`, { status: 'active' });
+  });
+  let runReport: any; let runPlan: any;
+  await test('A real run searches each offer, uses the chosen goal, honours basic depth and competitor exclusion, and stays inside the credit budget', async () => {
+    runPlan = await plan({ strategy: 'immediate_cash' }); await ctl(TP, 'reset');
+    runReport = await ok('POST', '/api/discovery/run', { strategy: 'immediate_cash' }); const st = await ctlGet(TP, 'state');
+    assert.equal(runReport.creditsUsed, st.calls.length); assert.ok(st.calls.length <= 12 && st.calls.length >= 6); assert.equal(runReport.strategy, 'immediate_cash');
+    for (const c of st.calls) { assert.equal(c.search_depth, 'basic'); assert.ok(c.exclude_domains.includes('rivalwriters.example') && c.exclude_domains.includes('upwork.com')); }
+    for (const po of runPlan.offers) assert.equal(runReport.offers.find((o: any) => o.id === po.id).credits, po.credits, 'run follows the previewed allocation');
+    assert.equal((await ok('GET', '/api/offers')).strategy, 'immediate_cash'); const row = sql('SELECT strategy, offer_ids FROM discovery_runs ORDER BY id DESC LIMIT 1')[0]; assert.equal(row.strategy, 'immediate_cash'); assert.equal(JSON.parse(row.offer_ids).length, 6);
+  });
+  await test('Each prospect is matched to the most relevant service; negatives, competitors and already-contacted businesses are filtered', async () => {
+    const ps = await prospects(); const of = (n: string) => ps.find((p) => new RegExp(n, 'i').test(p.source_url));
+    const expect: [string, string][] = [['proofco', 'Freelance writing'], ['retainly', 'Lifecycle'], ['brightly', 'Website copy'], ['autoly', 'Marketing automation'], ['mailly', 'Email marketing'], ['rankly\\.example/jobs/seo', 'Product-led SEO']];
+    for (const [u, n] of expect) { const p = of(u); assert.ok(p, 'prospect for ' + u); assert.ok(p.offer_name.startsWith(n), `${u} matched ${p.offer_name}`); assert.ok(p.offer_match.length >= 1 && p.offer_match[0].score >= 20); assert.ok(p.assumptions.some((a: any) => /Best matching offer/.test(a.claim))); }
+    assert.ok(!of('essayhelp'), 'negative keywords (thesis, academic essay) discard the result'); assert.ok(!of('linkfarm'), 'SEO negative keywords (PBN, link building only) discard the result'); assert.ok(!of('rivalwriters'), 'competitor domain is never a prospect');
+    assert.ok(runReport.skipped['competitor site'] >= 1); assert.ok(runReport.skipped['excluded by offer negative keywords or exclusions'] >= 1);
+    assert.ok((runReport.skipped['suppressed or already contacted domain'] ?? 0) >= 1, 'businesses already contacted are not found again through another offer');
+    assert.equal(ps.filter((p) => /paynest/.test(p.domain)).length, 1);
+  });
+  await test('The same business found through two offers becomes one prospect carrying both matches (no duplicate outreach)', async () => {
+    const ps = (await prospects()).filter((p) => p.domain === 'rankly.example'); assert.equal(ps.length, 1); assert.ok(runReport.merged >= 1);
+    const names = ps[0].offer_match.map((m: any) => m.name); assert.ok(names.some((n: string) => n.startsWith('Product-led SEO')) && names.some((n: string) => n.startsWith('Website copy')), JSON.stringify(names));
+  });
+  await test('Lead scoring uses the offer: budgets below the minimum viable deal score lower and are flagged', async () => {
+    const ps = await prospects(); const proofco = ps.find((p) => /proofco/.test(p.source_url)), bright = ps.find((p) => /brightly/.test(p.source_url)), retain = ps.find((p) => /retainly/.test(p.source_url)), mailly = ps.find((p) => /mailly/.test(p.source_url));
+    assert.equal(proofco.score_breakdown.budget.points, 3); assert.match(proofco.score_breakdown.budget.why, /below your minimum viable deal/); assert.ok(proofco.assumptions.some((a: any) => /Budget check/.test(a.claim)));
+    assert.equal(retain.score_breakdown.budget.points, 3, 'a $1,000 monthly budget is below the $2,000 lifecycle minimum');
+    assert.equal(bright.score_breakdown.budget.points, 15); assert.equal(mailly.score_breakdown.budget.points, 15); assert.match(bright.score_breakdown.relevance.why, /Matches offer "Website copy/);
+  });
+  await test('Priority ordering reflects the goal (immediate cash lifts one-off work with stated budgets) and explicit intent', async () => {
+    const ps = await prospects(); for (let i = 1; i < ps.length; i++) assert.ok(ps[i - 1].priority_score >= ps[i].priority_score, 'sorted by priority');
+    const mailly = ps.find((p) => /mailly/.test(p.source_url)); const bright = ps.find((p) => /brightly/.test(p.source_url)); assert.ok(bright.priority_score > bright.score, 'one-off with stated budget is lifted'); assert.ok(mailly.priority_score >= mailly.score);
+  });
+  await test('Business found on a job board and directly is researched once: the second is marked duplicate and cannot be drafted', async () => {
+    const ps = await prospects(); const direct = ps.find((p) => /rankly\.example\/jobs\/seo/.test(p.source_url)), board = ps.find((p) => /linkedin\.com\/jobs\/view\/777/.test(p.source_url)); assert.ok(direct && board);
+    assert.equal((await ok('POST', `/api/prospects/${direct.id}/research`, {})).status, 'qualified');
+    const b = await ok('POST', `/api/prospects/${board.id}/research`, {}); assert.equal(b.status, 'duplicate'); assert.match(b.notes.join(' '), /already in the pipeline|already uses this email/);
+    assert.equal((await req('POST', `/api/prospects/${board.id}/draft`, {})).status, 409);
+  });
+  const emailEvidence = 'Pixel Co is looking for an email copywriter to improve email open rates and newsletter performance. Budget $2,000. Posted 2 days ago.';
+  const addOffered = async (name: string, evidence: string, email: string, role = 'Head of Growth') => (await ok('POST', '/api/prospects', { company: name, source_url: `https://${name.toLowerCase().replace(/\W/g, '')}.example/need`, evidence, contact_email: email, contact_source_url: `https://${name.toLowerCase().replace(/\W/g, '')}.example/contact`, contact_name: 'Sam Lee', contact_role: role })).id as number;
+  await test('Manual prospects are matched too; a target decision-maker role raises authority', async () => {
+    const id = await addOffered('Pixel Co', emailEvidence, 'hi@pixelco.example'); const p = (await ok('GET', `/api/prospects/${id}`)).prospect;
+    assert.ok(p.offer_id > 0); assert.equal((await prospects()).find((x) => x.id === id).offer_name, 'Email marketing and conversion copywriting');
+    assert.equal(p.score_breakdown.authority.points, 10); assert.match(p.score_breakdown.authority.why, /target decision-maker/);
+    const id2 = await addOffered('Pixel Intern Co', emailEvidence.replace('Pixel Co', 'Pixel Intern Co'), 'hi@pixelinternco.example', 'Intern'); assert.ok((await ok('GET', `/api/prospects/${id2}`)).prospect.score_breakdown.authority.points < 10);
+  });
+  await test('Outreach drafts present the matched offer, quote only safe owner proof, link the portfolio and keep the brand voice', async () => {
+    const pid = (await prospects()).find((p) => p.company === 'Pixel Co').id; const d = await ok('POST', `/api/prospects/${pid}/draft`, {});
+    assert.equal(d.by, 'rules'); assert.match(d.body, /email marketing and conversion copywriting/i); assert.match(d.body, /^Dear Sam/); assert.match(d.body, /For reference: Wrote onboarding emails for a payments startup/);
+    assert.ok(!/40%/.test(d.body), 'percentage claim is not quoted'); assert.match(d.body, /grownownow\.com\/work/); assert.ok(!/lifecycle marketing|proofreading/i.test(d.body)); assert.equal(d.requires_human, false);
+    const m = (await ok('GET', '/api/messages?status=pending_approval')).messages.find((x: any) => x.id === d.id); assert.equal(m.offer_name, 'Email marketing and conversion copywriting'); assert.ok(m.offer_id > 0);
+    await ok('POST', `/api/messages/${d.id}/cancel`);
+  });
+  await test('With no proof on file for an offer, drafts cite no proof or portfolio; business credentials and links are used when present', async () => {
+    const id = await addOffered('Copy Haus', 'Copy Haus is looking for a freelance website copywriter for landing page copywriting and product positioning.', 'hi@copyhaus.example');
+    const withBiz = await ok('POST', `/api/prospects/${id}/draft`, {}); assert.match(withBiz.body, /For reference: Founder with 8 years/); assert.match(withBiz.body, /grownownow\.com\/portfolio/); await ok('POST', `/api/messages/${withBiz.id}/cancel`);
+    await ok('PUT', '/api/profile', { ...(await ok('GET', '/api/profile')), credentials: '', portfolioUrls: [] });
+    const bare = await ok('POST', `/api/prospects/${id}/draft`, {}); assert.ok(!/For reference|Examples of our work/.test(bare.body)); await ok('POST', `/api/messages/${bare.id}/cancel`);
+    await ok('PUT', '/api/profile', { ...(await ok('GET', '/api/profile')), credentials: 'Founder with 8 years of lifecycle writing experience', portfolioUrls: ['https://grownownow.com/portfolio'] });
+  });
+  await test('AI drafts receive the matched offer, owner-verified proof and brand voice, and are told not to invent proof when none exists', async () => {
+    await settings({ ai_provider: 'openai', ai_base_url: `http://127.0.0.1:${AP}/v1`, ai_model: 'test-model', ai_api_key: 'ai-key-test-1234' });
+    const pid = (await prospects()).find((p) => p.company === 'Pixel Co').id; const d = await ok('POST', `/api/prospects/${pid}/draft`, {}); assert.equal(d.by, 'ai');
+    let prompt = (await ctlGet(AP, 'state')).calls.at(-1).messages.find((m: any) => m.role === 'user').content;
+    assert.match(prompt, /Offer to present \(the ONLY offer to mention\): Email marketing and conversion copywriting/); assert.match(prompt, /Owner-verified proof[^\n]*Wrote onboarding emails for a payments startup/); assert.ok(!/40%/.test(prompt)); assert.match(prompt, /Professional and polite/); assert.match(prompt, /no prices/i);
+    await ok('POST', `/api/messages/${d.id}/cancel`);
+    await ok('PUT', '/api/profile', { ...(await ok('GET', '/api/profile')), credentials: '', portfolioUrls: [] });
+    const id = (await prospects()).find((p) => p.company === 'Copy Haus').id; const d2 = await ok('POST', `/api/prospects/${id}/draft`, {}); prompt = (await ctlGet(AP, 'state')).calls.at(-1).messages.find((m: any) => m.role === 'user').content;
+    assert.match(prompt, /No verified proof is available/); await ok('POST', `/api/messages/${d2.id}/cancel`);
+    await ok('PUT', '/api/profile', { ...(await ok('GET', '/api/profile')), credentials: 'Founder with 8 years of lifecycle writing experience', portfolioUrls: ['https://grownownow.com/portfolio'] });
+    await settings({ ai_provider: 'none' });
+  });
+  await test('Sales recommendation: offer, pricing range from the owner profile, verified proof, approach and warnings; no invented prices', async () => {
+    const pid = (await prospects()).find((p) => p.company === 'Pixel Co').id; const r = await ok('GET', `/api/prospects/${pid}/recommendation`);
+    assert.equal(r.offer.name, 'Email marketing and conversion copywriting'); assert.equal(r.pricing.text, 'Starting at 1,000 USD; do not go below 800 USD; 50% deposit.'); assert.equal(r.pricing.budgetFit, 'within');
+    assert.equal(r.proof.lines[0], 'Wrote onboarding emails for a payments startup'); assert.ok(!r.proof.lines.some((l: string) => /40%/.test(l)), 'unsafe proof is never offered'); assert.ok(r.proof.urls.includes('https://grownownow.com/work')); assert.match(r.approach.angle, /asked for help in public|contract help/); assert.match(r.approach.channel, /Email/);
+    const lowBudget = (await prospects()).find((p) => /proofco/.test(p.source_url)); const lr = await ok('GET', `/api/prospects/${lowBudget.id}/recommendation`); assert.equal(lr.pricing.budgetFit, 'below_min'); assert.ok(lr.warnings.some((w: string) => /below your minimum viable deal/.test(w)));
+    const noPrice = await ok('POST', '/api/offers', { name: 'Temp Widget', searchPhrases: 'zxqv widget', description: 'zxqv widget service' }); const tid = await addOffered('Widget Co', 'Widget Co is looking for zxqv widget help.', 'hi@widgetco.example');
+    const tr = await ok('GET', `/api/prospects/${tid}/recommendation`); assert.equal(tr.offer.name, 'Temp Widget'); assert.match(tr.pricing.text, /No starting price is set/); assert.ok(tr.proof.missing === false || tr.proof.missing === true);
+    await ok('POST', `/api/offers/${noPrice.id}/status`, { status: 'paused' });
+  });
+  await test('Assistant uses the recommended offer and the owner pricing guidance, never inventing a price', async () => {
+    const pid = (await prospects()).find((p) => p.company === 'Pixel Co').id; const r = await ok('POST', '/api/assist', { kind: 'quotation', prospect_id: pid, inbound: 'Can you send a quote for this?' });
+    assert.equal(r.by, 'rules'); assert.match(r.text, /Recommended offer: Email marketing and conversion copywriting/); assert.match(r.text, /Starting at 1,000 USD/); assert.equal(r.requires_human, true); assert.match(r.text, /PRICE: you must enter this/);
+  });
+  await test('Pausing an offer takes it out of matching and drafting', async () => {
+    const em = await offerNamed('Email marketing'); await ok('POST', `/api/offers/${em.id}/status`, { status: 'paused' });
+    const id = await addOffered('Pixel Two', emailEvidence.replace('Pixel Co', 'Pixel Two'), 'hi@pixeltwo.example'); const p = (await prospects()).find((x) => x.id === id); assert.ok(!/^Email marketing/.test(p.offer_name), 'paused offer not matched: ' + p.offer_name);
+    const d = await ok('POST', `/api/prospects/${id}/draft`, {}); assert.ok(!/email marketing and conversion copywriting/i.test(d.body)); await ok('POST', `/api/messages/${d.id}/cancel`);
+    await ok('POST', `/api/offers/${em.id}/status`, { status: 'active' });
+  });
+  await test('The same business is never drafted twice, even when two offers or listings point at it', async () => {
+    const mk = async (n: string, email: string, src: string) => (await ok('POST', '/api/prospects', { company: n, source_url: src, evidence: 'Looking for a freelance email copywriter for email campaigns.', contact_email: email, contact_source_url: 'https://dupbiz.example/contact' })).id as number;
+    const a = await mk('Dup Biz A', 'a@dupbiz.example', 'https://dupbiz.example/a'), b = await mk('Dup Biz B', 'b@dupbiz.example', 'https://dupbiz.example/b');
+    await ok('POST', `/api/prospects/${a}/draft`, {}); const second = await req('POST', `/api/prospects/${b}/draft`, {}); assert.equal(second.status, 409); assert.match(second.json.error, /will not be contacted twice/);
+  });
+  await test('Offers linked to prospects cannot be deleted (pause instead); unused offers can', async () => {
+    const pr = await offerNamed('Freelance writing'); const r = await req('DELETE', '/api/offers/' + pr.id); assert.equal(r.status, 409); assert.match(r.json.error, /Pause it/);
+    const o = (await offerList()).find((x) => x.name === 'Temp Widget'); if (o) { const u = sql(`SELECT count(*) n FROM prospects WHERE offer_id=${o.id}`)[0].n; assert.ok(u >= 1); assert.equal((await req('DELETE', '/api/offers/' + o.id)).status, 409); }
+  });
+  await test('Existing data survives: owner, settings, earlier prospects and messages are intact', async () => {
+    assert.ok((await prospects()).some((p) => /aynest/.test(p.company))); assert.equal((await ok('GET', '/api/auth/me')).email, OWNER.email); assert.equal((await ok('GET', '/api/settings')).zoho_client_secret.set, true); assert.ok((await ok('GET', '/api/messages')).messages.length > 10);
+  });
+  await ctl(TP, 'set', { extras: false });
+
   await test('Authenticated browser: all tabs open, controls work and call the backend (Playwright)', async () => {
     await ctl(ZP, 'addcode', { code: 'ui-code-1234567890ab' });
     const out = await new Promise<string>((resolve, reject) => {

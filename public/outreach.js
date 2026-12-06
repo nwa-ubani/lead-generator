@@ -32,7 +32,7 @@
     } else if (sub === 'Scheduled') {
       const r = await call('/api/messages?status=scheduled');
       el.innerHTML = `<section class="panel"><h2>Approved and scheduled</h2><p class="muted">Times are in your zone (${E(tz)}) with the recipient's zone shown. ${c.sendEnabled ? '' : '<b>Live sending is off, so none of these will go out yet.</b>'}</p>
-        ${r.messages.map((m) => `<article class="lead"><div class="sectionhead"><h3>${E(m.company)} · ${E(dest(m))}</h3>${pill(fmt(m.scheduled_at, tz))}</div><p class="tag">To ${E(m.to_email)} · recipient zone ${E(m.timezone)} · approved by ${E(m.approved_by || 'owner')} · ${E(src(m))}</p><p><b>${E(m.subject)}</b></p><pre class="msg">${E(m.body)}</pre><div class="actions">${btn('Cancel', 'cancel', m.id)}</div></article>`).join('') || '<div class="empty">Nothing scheduled.</div>'}</section>`;
+        ${r.messages.map((m) => `<article class="lead"><div class="sectionhead"><h3>${E(m.company)} · ${E(dest(m))}</h3>${pill(fmt(m.scheduled_at, tz))}</div><p class="tag">${m.offer_name ? 'Offer: <b>' + E(m.offer_name) + '</b> · ' : ''}To ${E(m.to_email)} · recipient zone ${E(m.timezone)} · approved by ${E(m.approved_by || 'owner')} · ${E(src(m))}</p><p><b>${E(m.subject)}</b></p><pre class="msg">${E(m.body)}</pre><div class="actions">${btn('Cancel', 'cancel', m.id)}</div></article>`).join('') || '<div class="empty">Nothing scheduled.</div>'}</section>`;
     } else if (sub === 'Sent') {
       const r = await call('/api/messages?status=sent');
       el.innerHTML = `<section class="panel"><h2>Sent emails</h2><p class="muted">Sent through Zoho from ${E(dash.zoho.sender)}. Copies are in your Zoho Sent folder.</p>
@@ -57,7 +57,7 @@
 
   function card(m) {
     return `<article class="lead"><div class="sectionhead"><h3>${E(m.company)} · ${E(dest(m))}</h3>${pill(src(m), m.drafted_by === 'rules')}${m.requires_human ? pill('needs your confirmation', true) : ''}</div>
-      <p class="tag">To ${E(m.to_email)} · recipient time zone ${E(m.timezone)} · score ${m.score}</p>${m.requires_human ? `<p class="notice">Review needed: ${E(m.human_reason)}. Tick the box to approve.</p>` : ''}
+      <p class="tag">${m.offer_name ? 'Offer: <b>' + E(m.offer_name) + '</b> · ' : ''}To ${E(m.to_email)} · recipient time zone ${E(m.timezone)} · score ${m.score}</p>${m.requires_human ? `<p class="notice">Review needed: ${E(m.human_reason)}. Tick the box to approve.</p>` : ''}
       <form data-edit="${m.id}"><div class="field"><label>Subject</label><input name="subject" value="${E(m.subject)}"></div><div class="field"><label>Message</label><textarea name="body" rows="9">${E(m.body)}</textarea></div>
       <div class="actions"><label><input type="checkbox" data-sel="${m.id}"> Select</label>${m.requires_human ? `<label><input type="checkbox" data-sens="${m.id}"> I reviewed this message</label>` : ''}<button class="secondary" type="submit">Save edits</button>${btn('Approve and schedule', 'approve', m.id, 'primary')}${btn('Discard', 'cancel', m.id)}</div></form></article>`;
   }

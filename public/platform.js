@@ -11,6 +11,17 @@ window.Platform = (() => {
   const ok = (good, text) => `<span class="dot ${good ? 'good' : 'bad'}"></span>${E(text)}`;
   const mkbtn = (attr) => (label, act, id = '', cls = 'secondary', extra = '') => `<button type="button" class="${cls}" data-${attr}="${act}" data-id="${E(id)}" ${extra}>${E(label)}</button>`;
   const go = (t) => { tab = t; render(); };
+  const recHtml = (r) => {
+    if (!r.offer) return `<p class="notice">${E(r.message || 'No recommendation available.')}</p>`;
+    const pr = r.pricing, ap = r.approach;
+    return `<div class="rec"><div class="sectionhead"><h3>Recommended: ${E(r.offer.name)}</h3>${pill('match ' + r.matchScore + '/100')}</div>
+      <p class="tag">${E(r.offer.dealType)} · delivery ${E(r.delivery)} · capacity ${E(r.capacity)} · ${E(r.why.slice(0, 4).join(', '))}</p>
+      ${r.alternatives.length ? `<p class="tag">Other matching offers: ${r.alternatives.map((a) => E(a.name) + ' (' + a.score + ')').join(', ')}</p>` : ''}
+      <p><b>Pricing</b> ${E(pr.text)}${pr.theirBudget ? `<br><small>Their stated budget ${E(pr.theirBudget)}: ${E(pr.note)}</small>` : ''}</p>
+      <p><b>Proof</b> ${r.proof.missing ? 'None on file. Do not cite results until you add real proof to the offer.' : [...r.proof.lines.map(E), ...r.proof.urls.map((u) => `<a href="${E(u)}" target="_blank" rel="noopener noreferrer">${E(u)}</a>`)].join(' · ')}</p>
+      <p><b>Approach</b> ${E(ap.angle)}<br><small>${E(ap.channel)}</small></p>
+      ${r.warnings.length ? `<p class="notice">${r.warnings.map(E).join('<br>')}</p>` : ''}</div>`;
+  };
 
   // ---------- cloud workspace sync ----------
   let version = 0, timer = 0, conflict = false;
@@ -67,11 +78,13 @@ window.Platform = (() => {
     const body = q('apBody'); if (!body) return;
     const c = d.control;
     if (sub === 'Overview') {
+      const od = await call('/api/offers'); const offerPicker = pickerHtml(od);
       const p = d.prospects, m = d.messages, n = (o, k) => o[k] || 0;
       body.innerHTML = `<section class="panel"><h2>Where things stand</h2><div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
         ${[['Discovered', n(p, 'discovered')], ['Qualified', n(p, 'qualified')], ['Needs contact', n(p, 'needs_contact')], ['Awaiting approval', n(m, 'pending_approval')], ['Scheduled', n(m, 'scheduled')], ['Contacted', n(p, 'contacted')], ['Replied', n(p, 'replied')], ['Won', n(p, 'won')]].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join('')}</div></section>
-        <section class="panel" style="margin-top:16px"><h2>Find new opportunities</h2><p class="muted">Runs basic Tavily searches built from your offer. Each search uses 1 credit; the daily cap is ${d.search.limit}. Nothing is contacted by discovery.</p>
-        <div class="actions">${btn(busy === 'disc' ? 'Searching…' : 'Run discovery', 'discover', '', 'primary', busy ? 'disabled' : '')}${btn('Research next 4 prospects', 'researchBatch')}</div><div id="discOut"></div></section>
+        <section class="panel" style="margin-top:16px"><h2>Find new opportunities</h2><p class="muted">Runs basic Tavily searches built from each active offer's own search phrases, industries and your markets. Each search uses 1 credit; the daily cap is ${d.search.limit}. Nothing is contacted by discovery.</p>
+        ${offerPicker}
+        <div class="actions">${btn('Preview searches', 'planPreview')}${btn(busy === 'disc' ? 'Searching…' : 'Run discovery', 'discover', '', 'primary', busy ? 'disabled' : '')}${btn('Research next 4 prospects', 'researchBatch')}</div><div id="discOut"></div></section>
         <section class="panel" style="margin-top:16px"><h2>Live sending</h2>${c.sendEnabled
           ? `<p>Live sending is <b>enabled</b>. Pilot limit: ${c.initialLimit} approved initial emails per day.</p>${btn('Disable live sending', 'disableSending')}`
           : `<p class="notice">Live sending is <b>off</b>. Nothing leaves your mailbox. Review a few drafts first, then approve the first campaign. This switch is yours alone.</p>
@@ -86,7 +99,8 @@ window.Platform = (() => {
         <form id="assistForm"><div class="two"><div class="field"><label>Task</label><select name="kind">${[['reply', 'Reply to a customer'], ['objection', 'Handle an objection'], ['negotiation', 'Negotiation'], ['quotation', 'Quotation'], ['followup', 'Follow-up'], ['payment', 'Payment reminder'], ['repeat', 'Repeat purchase']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
         <div class="field"><label>Prospect (optional)</label><select name="prospect_id"><option value="">None</option>${ps.map((p) => `<option value="${p.id}">${E(p.company)}</option>`).join('')}</select></div></div>
         <div class="field"><label>Their message (treated as untrusted text)</label><textarea name="inbound" rows="5"></textarea></div>
-        <div class="field"><label>Your notes (facts, scope, price you decided)</label><textarea name="notes" rows="3"></textarea></div><button class="primary" type="submit">Draft</button></form><div id="assistOut"></div></section>`;
+        <div class="field"><label>Your notes (facts, scope, price you decided)</label><textarea name="notes" rows="3"></textarea></div><button class="primary" type="submit">Draft</button></form><div id="assistRec"></div><div id="assistOut"></div></section>`;
+      q('assistForm').elements.prospect_id.onchange = async (e) => { const v = e.target.value; q('assistRec').innerHTML = v ? '<p class="muted">Loading recommendation…</p>' : ''; if (v) try { q('assistRec').innerHTML = recHtml(await call(`/api/prospects/${v}/recommendation`)); } catch (er) { q('assistRec').innerHTML = `<p class="notice">${E(er.message)}</p>`; } };
       q('assistForm').onsubmit = async (e) => {
         e.preventDefault(); const o = Object.fromEntries(new FormData(e.target));
         q('assistOut').innerHTML = '<p class="muted">Drafting…</p>';
@@ -110,12 +124,28 @@ window.Platform = (() => {
     }
   }
 
+  const STRAT = [['balanced', 'Balanced: spread searches across active offers'], ['immediate_cash', 'Immediate cash: favour short one-off projects with stated budgets'], ['long_term', 'Long-term contracts: favour retainers and ongoing work']];
+  function pickerHtml(od) {
+    const act = od.offers.filter((o) => o.status === 'active');
+    if (!od.offers.length) return `<p class="notice">No offers yet, so discovery uses the services list in your business profile. Create offers in the <b>Offers</b> tab for per-offer searches.</p>`;
+    if (!act.length) return `<p class="notice">All offers are paused. Activate at least one in the Offers tab.</p>`;
+    return `<div class="field"><label for="discStrategy">Goal for this run</label><select id="discStrategy">${STRAT.map(([v, l]) => `<option value="${v}" ${v === od.strategy ? 'selected' : ''}>${E(l)}</option>`).join('')}</select></div>
+      <div id="offerPick">${act.map((o) => `<label class="radio"><input type="checkbox" data-offer="${o.id}" checked> <b>${E(o.name)}</b> ${pill(({ one_off: 'one-off', retainer: 'retainer', either: 'either' })[o.dealType])}
+        <span style="float:right"><label><input type="checkbox" data-prio="${o.id}"> Prioritise</label></span><br><small>${E(o.searchPhrases.slice(0, 3).join(', '))}</small></label>`).join('')}</div>`;
+  }
+  const pickValues = () => ({
+    offer_ids: [...document.querySelectorAll('[data-offer]:checked')].map((x) => Number(x.dataset.offer)),
+    prioritize_ids: [...document.querySelectorAll('[data-prio]:checked')].map((x) => Number(x.dataset.prio)),
+    strategy: q('discStrategy')?.value,
+  });
+
   function prospectCard(p) {
     const b = p.score_breakdown || {};
     const dis = ['replied', 'declined', 'bounced', 'unsubscribed', 'duplicate', 'rejected', 'won', 'lost'].includes(p.status);
     return `<article class="lead"><div class="sectionhead"><h3>${E(p.company)}</h3>${pill(p.status, dis)} ${pill(p.score + '/100')}</div>
       <div class="scorebar"><i style="width:${p.score}%"></i></div>
-      <p class="tag">${E(p.segment || 'segment unknown')} · ${E(p.country || 'country unknown')} · availability: ${E((p.availability || '').replace('_', ' '))} · dated ${E(p.published_at || 'unknown')}</p>
+      <p class="tag">${p.offer_name ? 'Offer: <b>' + E(p.offer_name) + '</b> · ' : ''}${E(p.segment || 'segment unknown')} · ${E(p.country || 'country unknown')} · availability: ${E((p.availability || '').replace('_', ' '))} · dated ${E(p.published_at || 'unknown')}${p.priority_score !== p.score ? ' · priority ' + p.priority_score : ''}</p>
+      ${(p.offer_match || []).length > 1 ? `<p class="tag">Also matches: ${p.offer_match.filter((m) => m.name !== p.offer_name).map((m) => E(m.name) + ' (' + m.score + ')').join(', ')}</p>` : ''}
       <p>${E((p.evidence || '').slice(0, 260))}</p>
       <p><a href="${E(p.source_url)}" target="_blank" rel="noopener noreferrer">Original source ↗</a> ${p.contact_email ? `· contact <b>${E(p.contact_email)}</b> (<a href="${E(p.contact_source_url)}" target="_blank" rel="noopener noreferrer">where found ↗</a>)` : '· no verified contact yet'}</p>
       <details><summary>Verified facts, assumptions and score</summary>
@@ -123,7 +153,8 @@ window.Platform = (() => {
         <p><b>Assumptions (not verified)</b></p>${(p.assumptions || []).map((f) => `<div class="listrow">${E(f.claim)} <small>${E(f.basis)}</small></div>`).join('')}
         <p><b>Score</b></p>${Object.entries(b).map(([k, v]) => `<div class="listrow">${E(k)}: ${v.points}/${v.max} <small>${E(v.why)}</small></div>`).join('')}
         ${p.review_note ? `<p class="notice">${E(p.review_note)}</p>` : ''}${p.analysis ? `<p><b>Assistant view</b> (${E(p.analysis.by)}): ${E((p.analysis.problems || []).join('; '))}. Offer: ${E(p.analysis.offer)}</p>` : ''}</details>
-      <div class="actions">${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
+      <div id="rec${p.id}"></div>
+      <div class="actions">${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
   }
 
   document.addEventListener('click', async (e) => {
@@ -135,10 +166,20 @@ window.Platform = (() => {
       if (a === 'runnow') { notify('Running…'); const r = await call('/api/control/run-now', 'POST', {}); notify(`Sent ${r.report.sent}, blocked ${r.report.blocked}${r.report.syncError ? '. Sync failed: ' + r.report.syncError : ''}`); return autopilot(); }
       if (a === 'discover') {
         busy = 'disc'; q('discOut').innerHTML = '<p class="muted">Searching…</p>';
-        try { const r = await call('/api/discovery/run', 'POST', {}); q('discOut').innerHTML = `<div class="listrow">Used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects. ${r.stoppedEarly ? '<b>' + E(r.stoppedEarly) + '</b>' : ''}<br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}</small><br><small>Queries: ${E(r.queries.join(' | '))}</small></div>`; }
+        try {
+          const r = await call('/api/discovery/run', 'POST', pickValues());
+          q('discOut').innerHTML = `<div class="listrow">Used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects, ${r.merged} merged into existing businesses. ${r.stoppedEarly ? '<b>' + E(r.stoppedEarly) + '</b>' : ''}<br>
+            ${r.offers.map((o) => `<small><b>${E(o.name)}</b>: ${o.credits} searches${o.prioritized ? ' (prioritised)' : ''}, ${o.created} new prospects</small>`).join('<br>')}
+            <br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}</small></div>`;
+        }
         finally { busy = ''; }
         return;
       }
+      if (a === 'planPreview') {
+        const r = await call('/api/discovery/preview', 'POST', pickValues());
+        q('discOut').innerHTML = !r.usingOffers ? `<p class="notice">${E(r.note)}</p>` : `<div class="listrow"><b>Planned: ${r.credits} search(es), no credits used yet.</b><br>${r.offers.map((o) => `<small><b>${E(o.name)}</b> (${o.credits}${o.prioritized ? ', prioritised' : ''}): ${o.queries.map(E).join(' | ')}</small>`).join('<br>')}</div>`; return;
+      }
+      if (a === 'recommend') { const box = q('rec' + id); if (box.innerHTML) { box.innerHTML = ''; return; } box.innerHTML = '<p class="muted">Loading…</p>'; box.innerHTML = recHtml(await call(`/api/prospects/${id}/recommendation`)); return; }
       if (a === 'researchBatch') { const ps = (await call('/api/prospects?status=discovered')).prospects.slice(0, 4); let n = 0; for (const p of ps) { try { await call(`/api/prospects/${p.id}/research`, 'POST', {}); n++; } catch (er) { notify(er.message); } } notify(`Researched ${n} prospects`); sub = 'Prospects'; return autopilot(); }
       if (a === 'approveCampaign') { await call('/api/control/approve-campaign', 'POST', { confirm: q('campConfirm').value }); notify('Live sending enabled'); return autopilot(); }
       if (a === 'disableSending') { await call('/api/control/disable-sending', 'POST', {}); return autopilot(); }
@@ -163,5 +204,5 @@ window.Platform = (() => {
   }
 
   const lo = document.getElementById('logout'); if (lo) lo.onclick = async () => { await call('/api/auth/logout', 'POST', {}); location.href = '/login'; };
-  return { autopilot, loadWorkspace, queueSave, h: { q, E, call, fmt, pill, ok, mkbtn, go } };
+  return { autopilot, loadWorkspace, queueSave, h: { q, E, call, fmt, pill, ok, mkbtn, go, recHtml } };
 })();

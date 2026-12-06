@@ -1,7 +1,7 @@
 'use strict';
 /* Conversations tab: every prospect you have written to or heard from, with the full thread, reply drafting and approval. */
 (() => {
-  const { q, E, call, fmt, pill, mkbtn, go } = window.Platform.h;
+  const { q, E, call, fmt, pill, mkbtn, go, recHtml } = window.Platform.h;
   const btn = mkbtn('cv');
   let selected = 0, dash = null;
   const classLabel = { reply: 'Reply', decline: 'Declined', unsubscribe: 'Unsubscribed', bounce: 'Bounced', auto_reply: 'Auto reply', question: 'Question', price: 'Asked about price', interested: 'Interested', objection: 'Objection', other: 'Reply' };
@@ -35,6 +35,7 @@
       const lastIn = [...r.events].reverse().find((e) => e.folder === 'inbox');
       const stopped = ['declined', 'bounced', 'unsubscribed'].includes(p.status);
       box.innerHTML = `<div class="sectionhead"><h2>${E(p.company)}</h2>${pill(p.status, stopped)}</div>
+        <details id="cvRec"><summary>Sales recommendation for this prospect</summary><p class="muted">Loading…</p></details>
         <p class="tag">${E(p.contact_email)} · score ${p.score} · <a href="${E(p.source_url)}" target="_blank" rel="noopener noreferrer">original source ↗</a></p>
         ${items.map((i) => `<div class="bubble ${i.dir}"><small>${i.dir === 'out' ? 'You' : E(p.contact_email)} · ${E(fmt(i.at, tz))} · ${E(i.tag)}</small><br><b>${E(i.title)}</b><pre class="msg">${E(i.text)}</pre>${i.warn ? '<small>Contact suppressed automatically.</small>' : ''}</div>`).join('') || '<div class="empty">No sent or received mail yet.</div>'}
         <p class="muted">Incoming text is the preview Zoho provides. Open the full email in Zoho for attachments and long messages.</p>
@@ -47,6 +48,7 @@
         <hr><h3>Deal</h3><div class="actions">${['in_conversation', 'quote_sent', 'won', 'lost'].map((s) => btn('Mark ' + s.replace('_', ' '), 'status', p.id + ':' + s, p.status === s ? 'primary' : 'secondary')).join('')}${btn('Do not contact again', 'suppress', p.contact_email)}</div>
         <p class="muted">Record quotes and cleared payments under Autopilot > Sales.</p>`;
       box.dataset.last = lastIn ? lastIn.snippet : '';
+      call('/api/prospects/' + id + '/recommendation').then((rec) => { const d = q('cvRec'); if (d) d.innerHTML = '<summary>Sales recommendation for this prospect</summary>' + recHtml(rec); }).catch(() => {});
       const f = q('replyForm'); if (f) f.onsubmit = async (e) => {
         e.preventDefault(); const o = Object.fromEntries(new FormData(f));
         try { await call(`/api/prospects/${p.id}/reply`, 'POST', o); notify('Reply saved. Review and approve it above.'); open(p.id); } catch (er) { notify(er.message); }

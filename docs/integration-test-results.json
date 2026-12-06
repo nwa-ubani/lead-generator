@@ -1,58 +1,58 @@
 {
-  "ranAt": "2026-12-06T22:14:44.347Z",
+  "ranAt": "2026-12-06T23:10:59.102Z",
   "note": "Local Worker + local D1 against MOCK Zoho/Tavily/AI/website servers. Not live provider tests.",
-  "passed": 71,
-  "failed": 0,
+  "passed": 93,
+  "failed": 1,
   "results": [
     {
       "name": "API requires sign-in",
       "ok": true,
-      "ms": 9
+      "ms": 7
     },
     {
       "name": "Home page redirects to login when signed out; login page loads",
       "ok": true,
-      "ms": 25
+      "ms": 11
     },
     {
       "name": "Owner setup needs the secret setup token and a strong password",
       "ok": true,
-      "ms": 100
+      "ms": 74
     },
     {
       "name": "Wrong password rejected, correct password signs in with HttpOnly SameSite=Strict cookie",
       "ok": true,
-      "ms": 102
+      "ms": 66
     },
     {
       "name": "Mutations without the app header, or from another origin, are refused (CSRF)",
       "ok": true,
-      "ms": 20
+      "ms": 12
     },
     {
       "name": "Background job endpoint is protected",
       "ok": true,
-      "ms": 17
+      "ms": 13
     },
     {
       "name": "Security headers are set",
       "ok": true,
-      "ms": 7
+      "ms": 5
     },
     {
       "name": "Arbitrary Zoho hosts are refused (token exfiltration guard)",
       "ok": true,
-      "ms": 13
+      "ms": 9
     },
     {
       "name": "Credentials save, are masked in responses and encrypted in the database",
       "ok": true,
-      "ms": 1969
+      "ms": 1754
     },
     {
       "name": "Masked placeholder echoed back does not overwrite a saved secret",
       "ok": true,
-      "ms": 48
+      "ms": 47
     },
     {
       "name": "Pilot caps cannot be raised from the settings page",
@@ -62,77 +62,77 @@
     {
       "name": "Connection test reports missing authorization with an instruction",
       "ok": true,
-      "ms": 6
+      "ms": 7
     },
     {
       "name": "Bad or expired code gives an actionable message",
       "ok": true,
-      "ms": 12
+      "ms": 11
     },
     {
       "name": "Authorization code exchange stores a refresh token and finds the mailbox account id",
       "ok": true,
-      "ms": 2135
+      "ms": 1739
     },
     {
       "name": "Used code cannot be replayed",
       "ok": true,
-      "ms": 42
+      "ms": 35
     },
     {
       "name": "Connection test passes every step",
       "ok": true,
-      "ms": 24
+      "ms": 26
     },
     {
       "name": "Sender address that is not on the mailbox is reported and blocks sending",
       "ok": true,
-      "ms": 48
+      "ms": 42
     },
     {
       "name": "Expired access token is refreshed automatically",
       "ok": true,
-      "ms": 5451
+      "ms": 5006
     },
     {
       "name": "Wrong Tavily key gives a clear error and does not consume a credit",
       "ok": true,
-      "ms": 62
+      "ms": 69
     },
     {
       "name": "Discovery uses basic searches only, excludes Upwork, and respects the credit budget",
       "ok": true,
-      "ms": 54
+      "ms": 65
     },
     {
       "name": "Results are filtered: upwork, unpaid, closed, irrelevant are skipped; real needs are kept",
       "ok": true,
-      "ms": 8
+      "ms": 9
     },
     {
       "name": "Prospects carry source URL, date, evidence, signals, verified facts and labelled assumptions",
       "ok": true,
-      "ms": 8
+      "ms": 7
     },
     {
       "name": "Rerunning discovery does not create duplicates",
       "ok": true,
-      "ms": 40
+      "ms": 49
     },
     {
       "name": "Research finds the official public email, ignores noreply, and records where it was found",
       "ok": true,
-      "ms": 32
+      "ms": 37
     },
     {
       "name": "Listing on a job board: business website is identified through one search credit, then public email read",
       "ok": true,
-      "ms": 58
+      "ms": 66
     },
     {
       "name": "robots.txt is respected: no contact is scraped from a site that disallows it",
       "ok": true,
-      "ms": 37
+      "ms": 40
     },
     {
       "name": "Leads are ranked by score",
@@ -142,97 +142,97 @@
     {
       "name": "Daily credit cap holds at 20 and Tavily is never called beyond it",
       "ok": true,
-      "ms": 171
+      "ms": 145
     },
     {
       "name": "Draft without AI is clearly labelled rule-based, uses only source facts, and waits for approval",
       "ok": true,
-      "ms": 22
+      "ms": 29
     },
     {
       "name": "Duplicate draft for the same step is refused; prospects without a verified contact cannot be drafted",
       "ok": true,
-      "ms": 25
+      "ms": 33
     },
     {
       "name": "Live sending is OFF by default: approved messages are scheduled inside recipient business hours but nothing is sent",
       "ok": true,
-      "ms": 1886
+      "ms": 1819
     },
     {
       "name": "Autopilot cannot be enabled before the first campaign is approved; campaign approval needs the exact phrase",
       "ok": true,
-      "ms": 18
+      "ms": 15
     },
     {
       "name": "After approving the first campaign, one email is sent from the official address with BCC, once only",
       "ok": true,
-      "ms": 111
+      "ms": 90
     },
     {
       "name": "Sent folder is synchronised and visible in the app",
       "ok": true,
-      "ms": 23
+      "ms": 25
     },
     {
       "name": "Global pause stops sending until resumed",
       "ok": true,
-      "ms": 1820
+      "ms": 1809
     },
     {
       "name": "Ambiguous send outcome is marked uncertain and is never retried automatically",
       "ok": true,
-      "ms": 1879
+      "ms": 1873
     },
     {
       "name": "A definite Zoho rejection is recorded as failed with the reason and is not retried",
       "ok": true,
-      "ms": 1819
+      "ms": 1748
     },
     {
       "name": "Daily limit: never more than 5 initial emails in a day, and approvals are spread across days",
       "ok": true,
-      "ms": 7297
+      "ms": 7734
     },
     {
       "name": "Manual mode refuses to approve several messages at once",
       "ok": true,
-      "ms": 84
+      "ms": 71
     },
     {
       "name": "Messages with pricing or discounts need explicit confirmation",
       "ok": true,
-      "ms": 78
+      "ms": 58
     },
     {
       "name": "A reply stops the sequence, suppresses the contact and cancels queued follow-ups",
       "ok": true,
-      "ms": 3634
+      "ms": 3412
     },
     {
       "name": "Unsubscribe suppresses the address and its company domain",
       "ok": true,
-      "ms": 2157
+      "ms": 1908
     },
     {
       "name": "A decline suppresses the contact",
       "ok": true,
-      "ms": 2095
+      "ms": 1921
     },
     {
       "name": "A bounce notice suppresses the failed address",
       "ok": true,
-      "ms": 1815
+      "ms": 1966
     },
     {
       "name": "An out-of-office auto reply does not suppress; it delays follow-ups",
       "ok": true,
-      "ms": 1843
+      "ms": 1828
     },
     {
       "name": "Contact already present in Sent history is not contacted again (duplicate prevention)",
       "ok": true,
-      "ms": 53
+      "ms": 65
     },
     {
       "name": "Manual suppression cancels queued mail and blocks future drafts",
@@ -242,22 +242,22 @@
     {
       "name": "Follow-up is blocked (fail closed) when the mailbox cannot be synchronised",
       "ok": true,
-      "ms": 5119
+      "ms": 5650
     },
     {
       "name": "After a successful sync the follow-up goes out inside the original thread",
       "ok": true,
-      "ms": 5346
+      "ms": 5494
     },
     {
       "name": "A reply that arrives just before a scheduled follow-up cancels it",
       "ok": true,
-      "ms": 4817
+      "ms": 5168
     },
     {
       "name": "AI drafts use the configured provider, wrap web content as untrusted, and flag unsupported promises",
       "ok": true,
-      "ms": 85
+      "ms": 90
     },
     {
       "name": "Assistant drafts replies, never discloses prices, and stops for opt-outs",
@@ -267,62 +267,62 @@
     {
       "name": "Rule-based fallback is labelled when no AI is configured",
       "ok": true,
-      "ms": 35
+      "ms": 23
     },
     {
       "name": "Bounded autopilot auto-approves only strong, template-based, non-sensitive drafts and stays under the daily limit",
       "ok": true,
-      "ms": 8765
+      "ms": 10180
     },
     {
       "name": "Quote, cleared payment and won are tracked; overpayment is refused",
       "ok": true,
-      "ms": 77
+      "ms": 68
     },
     {
       "name": "Buyer marketplace: publish, find, propose, private inbox, reply, close",
       "ok": true,
-      "ms": 276
+      "ms": 107
     },
     {
       "name": "Workspace (offer, opportunities, ledger) persists in the cloud database with conflict protection",
       "ok": true,
-      "ms": 45
+      "ms": 36
     },
     {
       "name": "V2 discovery endpoint still works for marketplace requests",
       "ok": true,
-      "ms": 17
+      "ms": 12
     },
     {
       "name": "Job endpoint runs the scheduler with the shared secret",
       "ok": true,
-      "ms": 45
+      "ms": 32
     },
     {
       "name": "Integration status reports Zoho, mailbox sync, Tavily usage, AI and scheduler state",
       "ok": true,
-      "ms": 76
+      "ms": 55
     },
     {
       "name": "Test email goes only to your own addresses, bypasses outreach, is not stored as a message, and never uses BCC",
       "ok": true,
-      "ms": 3780
+      "ms": 3611
     },
     {
       "name": "Model picker lists the models the saved AI key can use",
       "ok": true,
-      "ms": 37
+      "ms": 44
     },
     {
       "name": "Activity log and error log are served; errors-only returns only errors and includes sync failures",
       "ok": true,
-      "ms": 15
+      "ms": 26
     },
     {
       "name": "Follow-up overview shows stopped, due and complete states with next-eligible dates",
       "ok": true,
-      "ms": 7
+      "ms": 8
     },
     {
       "name": "Conversations list and thread include sent mail and incoming replies",
@@ -332,32 +332,148 @@
     {
       "name": "Replies: placeholders refused, approval is mandatory, threaded send, not counted as outreach, never to opted-out contacts",
       "ok": true,
-      "ms": 3529
+      "ms": 3361
     },
     {
       "name": "Uncertain sends can be resolved by the owner, once",
       "ok": true,
-      "ms": 1811
+      "ms": 1875
     },
     {
       "name": "Every frontend file is served, the app page needs sign-in, and script URLs carry a cache-busting version",
       "ok": true,
-      "ms": 51
+      "ms": 90
+    },
+    {
+      "name": "Offers can be created, validated, edited, paused, activated and deleted",
+      "ok": true,
+      "ms": 109
+    },
+    {
+      "name": "GrowNowNow starter offers load once, are independent, active, and carry no invented prices or proof",
+      "ok": true,
+      "ms": 52
+    },
+    {
+      "name": "Owner completes the offers (prices, deal types, delivery, proof) and the extended business profile saves",
+      "ok": true,
+      "ms": 125
+    },
+    {
+      "name": "Discovery plan: every active offer is searched with its own phrases, no credits are spent, markets shape the queries",
+      "ok": true,
+      "ms": 44
+    },
+    {
+      "name": "Paused offers are not searched; selecting offers restricts the plan",
+      "ok": true,
+      "ms": 73
+    },
+    {
+      "name": "Goal and prioritisation change how credits are split: cash favours quick one-off work, long-term favours retainers",
+      "ok": true,
+      "ms": 49
+    },
+    {
+      "name": "Pausing every offer stops discovery instead of falling back to the old services list",
+      "ok": true,
+      "ms": 120
+    },
+    {
+      "name": "A real run searches each offer, uses the chosen goal, honours basic depth and competitor exclusion, and stays inside the credit budget",
+      "ok": true,
+      "ms": 1997
+    },
+    {
+      "name": "Each prospect is matched to the most relevant service; negatives, competitors and already-contacted businesses are filtered",
+      "ok": true,
+      "ms": 12
+    },
+    {
+      "name": "The same business found through two offers becomes one prospect carrying both matches (no duplicate outreach)",
+      "ok": true,
+      "ms": 11
+    },
+    {
+      "name": "Lead scoring uses the offer: budgets below the minimum viable deal score lower and are flagged",
+      "ok": true,
+      "ms": 15
+    },
+    {
+      "name": "Priority ordering reflects the goal (immediate cash lifts one-off work with stated budgets) and explicit intent",
+      "ok": true,
+      "ms": 11
+    },
+    {
+      "name": "Business found on a job board and directly is researched once: the second is marked duplicate and cannot be drafted",
+      "ok": true,
+      "ms": 66
+    },
+    {
+      "name": "Manual prospects are matched too; a target decision-maker role raises authority",
+      "ok": true,
+      "ms": 58
+    },
+    {
+      "name": "Outreach drafts present the matched offer, quote only safe owner proof, link the portfolio and keep the brand voice",
+      "ok": true,
+      "ms": 39
+    },
+    {
+      "name": "With no proof on file for an offer, drafts cite no proof or portfolio; business credentials and links are used when present",
+      "ok": true,
+      "ms": 75
+    },
+    {
+      "name": "AI drafts receive the matched offer, owner-verified proof and brand voice, and are told not to invent proof when none exists",
+      "ok": true,
+      "ms": 135
+    },
+    {
+      "name": "Sales recommendation: offer, pricing range from the owner profile, verified proof, approach and warnings; no invented prices",
+      "ok": true,
+      "ms": 91
+    },
+    {
+      "name": "Assistant uses the recommended offer and the owner pricing guidance, never inventing a price",
+      "ok": true,
+      "ms": 27
+    },
+    {
+      "name": "Pausing an offer takes it out of matching and drafting",
+      "ok": true,
+      "ms": 85
+    },
+    {
+      "name": "The same business is never drafted twice, even when two offers or listings point at it",
+      "ok": true,
+      "ms": 47
+    },
+    {
+      "name": "Offers linked to prospects cannot be deleted (pause instead); unused offers can",
+      "ok": true,
+      "ms": 1997
+    },
+    {
+      "name": "Existing data survives: owner, settings, earlier prospects and messages are intact",
+      "ok": true,
+      "ms": 49
     },
     {
       "name": "Authenticated browser: all tabs open, controls work and call the backend (Playwright)",
-      "ok": true,
-      "ms": 19464
+      "ok": false,
+      "ms": 48984,
+      "error": "UI ok: navigation shows all 13 tabs at 1280px\nUI ok: Offer & settings links to Integrations\nUI ok: Zoho Save credentials persists a changed BCC address\nUI ok: Exchange code stored a token and ran the connection test\nUI ok: Test connection passes every step\nUI ok: Send test email reached the mock Zoho API\nUI ok: mailbox, Inbox and Sent status shown\nUI ok: Tavily usage, limits and test result shown: ✅ Key accepted. Test used 1 credit (14/20 today). 8 result returned.La\nUI ok: AI model picker loaded 2 models from the provider\nUI ok: AI Test connection succeeded\nUI ok: Semi-automatic mode saved\nUI ok: limits and follow-up settings save\nUI ok: Pause and resume campaign\nUI ok: scheduler status shown after Run scheduler now\nUI ok: error log filter works\nUI ok: Outreach: all six sections load\nUI ok: Conversations thread shows sent mail and incoming replies\nUI ok: assistant drafted a reply\nUI ok: reply saved, approved and scheduled (sending is off, so nothing was sent)\npage.waitForSelector: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('#ofEditor') to be visible\u001b[22m\n\u001b[2m    62 × locator resolved to hidden <div id=\"ofEditor\"></div>\u001b[22m\n\n    at /home/user/lead-generator/test/ui/ui.cjs:79:69 {\n  log: [\n    \"  - waiting for locator('#ofEditor') to be visible\",\n    '    62 × locator resolved to hidden <div id=\"ofEditor\"></div>'\n  ],\n  name: 'TimeoutError'\n}\n"
     },
     {
       "name": "Live sending can be switched off again",
       "ok": true,
-      "ms": 28
+      "ms": 27
     },
     {
       "name": "No credential appears in any API response or in the audit log",
       "ok": true,
-      "ms": 1649
+      "ms": 1769
     }
   ]
 }

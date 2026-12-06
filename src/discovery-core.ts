@@ -5,6 +5,8 @@ export interface Profile {
   business: string; website: string;
   services: string[]; audiences: string[]; locations: string[];
   excludeDomains: string[]; excludeTerms: string[];
+  // Business-level information shared by every offer
+  location: string; markets: string[]; portfolioUrls: string[]; competitors: string[]; brandVoice: string; credentials: string;
 }
 
 export const DEFAULT_PROFILE: Profile = {
@@ -15,18 +17,21 @@ export const DEFAULT_PROFILE: Profile = {
   locations: ['Nigeria', 'international'],
   excludeDomains: ['upwork.com'],
   excludeTerms: ['unpaid', 'volunteer', 'for exposure', 'equity only', 'internship', 'no budget', 'work for free'],
+  location: '', markets: ['Nigeria', 'International'], portfolioUrls: [], competitors: [], brandVoice: '', credentials: '',
 };
 
 export function parseProfile(raw: string): Profile {
   try {
     const p = JSON.parse(raw);
-    const arr = (v: any, d: string[]) => (Array.isArray(v) && v.length ? v.map(String).slice(0, 20) : d);
+    const arr = (v: any, dflt: string[], max = 30) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean).slice(0, max) : typeof v === 'string' && v.trim() ? v.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, max) : dflt);
+    const urls = (v: any) => arr(v, []).filter((u) => { try { return ['http:', 'https:'].includes(new URL(u).protocol); } catch { return false; } });
     return {
-      business: String(p.business ?? DEFAULT_PROFILE.business), website: String(p.website ?? DEFAULT_PROFILE.website),
+      business: String(p.business ?? DEFAULT_PROFILE.business).slice(0, 160), website: String(p.website ?? DEFAULT_PROFILE.website).slice(0, 300),
       services: arr(p.services, DEFAULT_PROFILE.services), audiences: arr(p.audiences, DEFAULT_PROFILE.audiences),
       locations: arr(p.locations, DEFAULT_PROFILE.locations),
-      excludeDomains: arr(p.excludeDomains, DEFAULT_PROFILE.excludeDomains),
-      excludeTerms: arr(p.excludeTerms, DEFAULT_PROFILE.excludeTerms),
+      excludeDomains: arr(p.excludeDomains, DEFAULT_PROFILE.excludeDomains), excludeTerms: arr(p.excludeTerms, DEFAULT_PROFILE.excludeTerms),
+      location: String(p.location ?? '').slice(0, 200), markets: arr(p.markets, DEFAULT_PROFILE.markets), portfolioUrls: urls(p.portfolioUrls),
+      competitors: arr(p.competitors, []), brandVoice: String(p.brandVoice ?? '').slice(0, 1500), credentials: String(p.credentials ?? '').slice(0, 4000),
     };
   } catch { return DEFAULT_PROFILE; }
 }
@@ -215,6 +220,8 @@ export interface ScoreInput {
   text: string; signals: Signal[]; date: DateInfo; avail: Availability; today: Date;
   contactEmail: string; contactIsOfficial: boolean; contactRole: string; contactChannels: number;
   services: string[]; audiences: string[]; segment: string;
+  /** When a prospect is matched to an offer, that offer drives relevance, budget fit and authority. */
+  offer?: { name: string; relevance: number; decisionMakers: string[]; budgetFitNote: string; budgetFit: string } | null;
 }
 export interface ScoreResult { total: number; breakdown: Record<string, { points: number; max: number; why: string }> }
 
@@ -222,13 +229,21 @@ export function scoreLead(i: ScoreInput): ScoreResult {
   const b: ScoreResult['breakdown'] = {};
   const hits = serviceHits(i.text, i.services);
   const audienceHit = i.audiences.some((a) => i.text.toLowerCase().includes(a.toLowerCase().split(' ')[0])) || !!i.segment;
-  b.relevance = { max: 25, points: Math.min(25, hits * 5 + (audienceHit ? 5 : 0)), why: `${hits} service term(s) matched${audienceHit ? ', target segment match' : ''}` };
+  b.relevance = i.offer
+    ? { max: 25, points: Math.round(Math.min(100, i.offer.relevance) * 0.25), why: `Matches offer "${i.offer.name}" (${i.offer.relevance}/100)` }
+    : { max: 25, points: Math.min(25, hits * 5 + (audienceHit ? 5 : 0)), why: `${hits} service term(s) matched${audienceHit ? ', target segment match' : ''}` };
   const w: Record<SignalType, number> = { procurement: 25, explicit_request: 18, freelance: 10, hiring: 6 };
   const sig = i.signals.map((s) => w[s.type]);
   const intent = sig.length ? Math.min(25, Math.max(...sig) + (sig.length - 1) * 2) : 0;
   b.intent = { max: 25, points: intent, why: i.signals.length ? i.signals.map((s) => s.type).join(', ') : 'No buying language found' };
   const bud = findBudget(i.text);
   b.budget = { max: 15, points: bud.amount ? 15 : bud.stated ? 8 : 0, why: bud.amount ? 'Amount stated: ' + bud.amount : bud.stated ? 'Budget mentioned, no amount' : 'No budget evidence' };
+  if (i.offer && bud.amount) {
+    const f = i.offer.budgetFit;
+    if (f === 'below_min') b.budget = { max: 15, points: 3, why: i.offer.budgetFitNote };
+    else if (f === 'below_start') b.budget = { max: 15, points: 9, why: i.offer.budgetFitNote };
+    else if (f === 'within') b.budget = { max: 15, points: 15, why: i.offer.budgetFitNote };
+  }
   let timing = 0, why = 'No date';
   if (i.date.date) {
     const age = (+i.today - +new Date(i.date.date)) / 86400000;
@@ -237,8 +252,9 @@ export function scoreLead(i: ScoreInput): ScoreResult {
   } else { timing = 3; why = 'Date not found (unverified)'; }
   if (i.avail === 'open') timing = Math.min(15, timing + 3);
   b.timing = { max: 15, points: timing, why };
-  const auth = /(founder|ceo|owner|head of|director|vp|chief|cmo|growth|marketing manager|partnerships)/i.test(i.contactRole) ? 10 : i.contactEmail ? (/^(marketing|growth|partnerships|sales)@/i.test(i.contactEmail) ? 6 : 3) : 0;
-  b.authority = { max: 10, points: auth, why: i.contactRole ? 'Role: ' + i.contactRole : i.contactEmail ? 'Role mailbox only; decision maker unknown' : 'No contact' };
+  const dmHit = i.offer && i.offer.decisionMakers.length && i.contactRole && i.offer.decisionMakers.some((d) => d && i.contactRole.toLowerCase().includes(d.toLowerCase().replace(/^(head of|director of|vp of|vp)\s+/, '')));
+  const auth = dmHit ? 10 : /(founder|ceo|owner|head of|director|vp|chief|cmo|growth|marketing manager|partnerships)/i.test(i.contactRole) ? (i.offer && i.offer.decisionMakers.length ? 7 : 10) : i.contactEmail ? (/^(marketing|growth|partnerships|sales)@/i.test(i.contactEmail) ? 6 : 3) : 0;
+  b.authority = { max: 10, points: auth, why: dmHit ? `Role "${i.contactRole}" is a target decision-maker for this offer` : i.contactRole ? 'Role: ' + i.contactRole : i.contactEmail ? 'Role mailbox only; decision maker unknown' : 'No contact' };
   const route = i.contactEmail && i.contactIsOfficial ? 10 : i.contactChannels > 0 ? 4 : 0;
   b.contact = { max: 10, points: route, why: i.contactEmail && i.contactIsOfficial ? 'Public email on official site' : i.contactChannels ? 'Other public channel only' : 'No verified public contact' };
   let total = Object.values(b).reduce((a, x) => a + x.points, 0);

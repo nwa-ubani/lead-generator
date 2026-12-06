@@ -3,7 +3,7 @@
 A single-owner, server-backed sales platform for GrowNowNow. It replaces the V3 local pilot with a hosted
 Cloudflare Worker, a persistent D1 database, encrypted integration settings and a protected scheduler.
 All V2 features (offer setup, lead qualification, sales desk, pipeline, buyer marketplace, quotes, payments
-ledger, repeat sales) are preserved in the same interface. New tabs, in order after Offer & settings: **Integrations** (Zoho Mail, Tavily, AI provider, outreach automation, logs), **Outreach** (approval queue, scheduled, sent, needs attention, follow-ups, calendar), **Conversations** (threads, replies, reply approval) and **Autopilot** (discovery, prospects, assistant, sales, do-not-contact).
+ledger, repeat sales) are preserved in the same interface. New tabs, in order after Offer & settings: **Offers** (business profile and multiple offers), **Integrations** (Zoho Mail, Tavily, AI provider, outreach automation, logs), **Outreach** (approval queue, scheduled, sent, needs attention, follow-ups, calendar), **Conversations** (threads, replies, reply approval) and **Autopilot** (discovery, prospects, assistant, sales, do-not-contact).
 
 ## What it does
 
@@ -11,6 +11,7 @@ ledger, repeat sales) are preserved in the same interface. New tabs, in order af
 | --- | --- |
 | Zoho Mail | Self Client authorization code exchange, encrypted refresh token, automatic account id lookup, send through the Zoho Mail API from `hello@grownownow.com`, Inbox and Sent sync, optional BCC, threaded follow-ups (Zoho reply action), connection test with actionable errors. |
 | Discovery | Server-side Tavily **basic** searches built from the offer profile, 20 credits per day hard cap, source URL, dates with their basis, buying signals, availability checks, research of the business site (robots.txt respected), ranking by relevance, intent, budget, timing, authority and contact route. Verified facts and assumptions are stored separately. |
+| Offers | Any number of independent products or services, each with its own search phrases, buying signals, pricing floor, decision-makers and proof. Discovery, matching, scoring, drafting and recommendations all use them. See [docs/OFFERS.md](docs/OFFERS.md). |
 | AI assistant | Provider independent (any OpenAI compatible API, or Anthropic). Web and email text is wrapped as untrusted data. Rule-based fallback is labelled when no AI is configured. Never auto-sends. |
 | Outreach | Manual, batch and bounded autopilot modes (starts in manual). Approval queue, sending calendar in recipient time zones, 5 initial emails per day, duplicate prevention, suppression, retry protection, global pause. |
 | Safety | Follow-ups stop on reply, decline, bounce or unsubscribe. Every follow-up needs a fresh successful mailbox sync (fails closed). Pricing, discounts, terms, payment and sensitive replies always need human approval. Live sending is OFF until you approve the first campaign. |

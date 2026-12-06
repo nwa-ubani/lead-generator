@@ -1,6 +1,7 @@
 import { type Env, HttpError } from './types.ts';
 import { getMany } from './settings.ts';
 import type { Profile } from './discovery-core.ts';
+import type { Offer } from './offers-core.ts';
 
 export interface AiConfig { provider: 'none' | 'openai' | 'anthropic'; baseUrl: string; model: string; key: string }
 
@@ -80,7 +81,7 @@ export function sensitiveReasons(text: string): string[] {
   if (/(?:[$€£₦]\s?\d|\b\d[\d,.]*\s?(?:usd|ngn|gbp|eur|naira|dollars)\b|\bprice|\bpricing|\bquote\b|\bquotation|\bfee\b|\brate\b|\binvoice)/i.test(text)) r.push('mentions price or fees');
   if (/(discount|% off|percent off|special offer|waive)/i.test(t)) r.push('mentions a discount');
   if (/(contract|agreement|terms and conditions|\bnda\b|exclusiv|liabilit|refund|guarantee|warrant)/i.test(t)) r.push('mentions contractual terms or guarantees');
-  if (/(payment|deposit|bank transfer|paystack|account number)/i.test(t)) r.push('mentions payment');
+  if (/(\bdeposit\b|bank transfer|wire transfer|paystack|account number|payment (?:link|details|terms|due|plan|schedule)|pay (?:us|me|now|upfront|in advance))/i.test(t)) r.push('mentions payment');
   if (/(lawyer|legal action|lawsuit|complain|gdpr|data protection|angry|unacceptable|cancel)/i.test(t)) r.push('looks like a sensitive or complaint message');
   return r;
 }
@@ -97,10 +98,18 @@ export function unsupportedClaims(draft: string, allowed: string): string[] {
 export interface DraftInput {
   prospect: { company: string; contact_name: string; contact_email: string; source_url: string; source_title: string; evidence: string; segment: string; facts: { claim: string; source: string }[] };
   profile: Profile; signature: string; step: 'initial' | 'followup1' | 'followup2';
+  offer?: Offer | null;
 }
 export interface Draft { subject: string; body: string; by: 'ai' | 'rules'; notes: string[]; problems: string[]; offer: string }
 
 const first = (n: string) => (n || '').trim().split(/\s+/)[0];
+
+/** Owner-supplied proof lines that are safe to quote: no money, percentages or promises. */
+export function safeProofLines(offer: Offer | null | undefined, profile: Profile): string[] {
+  const lines = [...(offer?.proof ?? '').split('\n'), ...profile.credentials.split('\n')].map((l) => l.trim()).filter(Boolean);
+  return lines.filter((l) => !/[$€£₦]|\d\s?%|\b(usd|ngn|gbp|eur)\b|\b(price|pricing|fee|fees|discount|guarantee|guaranteed|refund)\b/i.test(l)).slice(0, 2);
+}
+const portfolioLinks = (offer: Offer | null | undefined, profile: Profile) => (offer?.proofUrls.length ? offer.proofUrls : profile.portfolioUrls).slice(0, 2);
 
 function matchedService(text: string, services: string[]) {
   const t = text.toLowerCase();
@@ -110,18 +119,23 @@ function matchedService(text: string, services: string[]) {
 /** Clearly labelled rule-based alternative. Uses only facts that came from the source. */
 export function ruleBasedDraft(i: DraftInput): Draft {
   const { prospect: p, profile, signature } = i;
-  const service = matchedService(p.evidence, profile.services);
+  const offer = i.offer ?? null;
+  const service = offer ? offer.name : matchedService(p.evidence, profile.services);
+  const formal = /formal|professional|polite/i.test(profile.brandVoice) && !/casual|conversational|friendly/i.test(profile.brandVoice);
+  const proof = safeProofLines(offer, profile)[0];
+  const links = portfolioLinks(offer, profile);
   const rawQuote = (p.facts.find((f) => /Source text/.test(f.claim))?.claim.match(/"(.+)"/)?.[1] ?? '').slice(0, 220);
   // Do not echo money amounts back at the prospect: that would read as a pricing statement.
   const quote = /[$€£₦]|\d{3,}/.test(rawQuote) ? '' : rawQuote;
-  const hello = p.contact_name ? `Hi ${first(p.contact_name)},` : `Hello ${p.company && p.company !== 'Unknown business' ? p.company + ' team' : 'there'},`;
+  const hello = p.contact_name ? `${formal ? 'Dear' : 'Hi'} ${first(p.contact_name)},` : `${formal ? 'Dear' : 'Hello'} ${p.company && p.company !== 'Unknown business' ? p.company + ' team' : 'there'},`;
   const subj = i.step === 'initial' ? `${service} support for ${p.company}` : `Re: ${service} support for ${p.company}`;
   let body: string;
   if (i.step === 'initial') {
     body = [
       hello, '',
       `I came across your post "${p.source_title.slice(0, 100)}" (${p.source_url})${quote ? ' where it says: "' + quote + '"' : ''}.`, '',
-      `I run ${profile.business}, a small team doing ${profile.services.slice(0, 4).join(', ')}. If you are still looking for help with ${service}, I would be glad to explain how we would approach it for ${p.company}, and what we would need from you to start.`, '',
+      `I run ${profile.business}${offer ? `, where I offer ${offer.name.toLowerCase()}` : `, a small team doing ${profile.services.slice(0, 4).join(', ')}`}. If you are still looking for help with ${service.toLowerCase()}, I would be glad to explain how we would approach it for ${p.company}, and what we would need from you to start.`, '',
+      ...(proof ? [`For reference: ${proof}`, ''] : []), ...(links.length ? [`Examples of our work: ${links.join(' , ')}`, ''] : []),
       `If this is not relevant, just reply and tell me, and I will not contact you again.`, '', signature,
     ].join('\n');
   } else if (i.step === 'followup1') {
@@ -131,8 +145,8 @@ export function ruleBasedDraft(i: DraftInput): Draft {
   }
   return {
     subject: subj, body, by: 'rules', offer: service,
-    problems: ['Needs help with ' + service + ' (stated in the source)'],
-    notes: ['Rule-based template (no AI used). Contains only text taken from the source and your offer profile.'],
+    problems: [offer?.problem ? offer.problem : 'Needs help with ' + service + ' (stated in the source)'],
+    notes: ['Rule-based template (no AI used). Contains only text taken from the source and your own offer profile.' + (offer ? ` Offer used: ${offer.name}.` : '')],
   };
 }
 
@@ -148,7 +162,10 @@ export async function draftOutreach(env: Env, i: DraftInput): Promise<Draft> {
   if (!aiReady(c)) return rules;
   const factsText = i.prospect.facts.map((f) => `- ${f.claim} (source: ${f.source})`).join('\n');
   const user = [
-    `Seller: ${i.profile.business} (${i.profile.website}). Services: ${i.profile.services.join(', ')}.`,
+    `Seller: ${i.profile.business} (${i.profile.website}).${i.profile.brandVoice ? ' Brand voice (owner instruction): ' + i.profile.brandVoice : ''}`,
+    i.offer ? `Offer to present (the ONLY offer to mention): ${i.offer.name}. What it is: ${i.offer.description} Customer problem it solves: ${i.offer.problem} Desired outcome: ${i.offer.outcome} Delivery: ${i.offer.deliveryTime || 'not set'}. Preferred deal: ${i.offer.dealType}.` : `Services: ${i.profile.services.join(', ')}.`,
+    safeProofLines(i.offer, i.profile).length ? 'Owner-verified proof you may mention (use wording close to this, add nothing): ' + safeProofLines(i.offer, i.profile).join(' | ') : 'No verified proof is available: do not mention any clients, results or experience claims.',
+    portfolioLinks(i.offer, i.profile).length ? 'Portfolio links you may include: ' + portfolioLinks(i.offer, i.profile).join(' ') : '',
     `Prospect company: ${i.prospect.company}. Segment (inferred): ${i.prospect.segment || 'unknown'}.`,
     `Message type: ${i.step}.`,
     'Verified facts from the public source (the only facts you may use):',
@@ -188,6 +205,7 @@ export function classifyInbound(from: string, subject: string, text: string): Re
 
 export interface AssistInput {
   kind: 'reply' | 'objection' | 'negotiation' | 'quotation' | 'followup' | 'payment' | 'repeat';
+  recommendation?: string;
   inbound?: string; prospect?: { company: string; contact_name: string; facts?: string }; profile: Profile; signature: string; ownerNotes?: string;
 }
 export interface Assist { text: string; by: 'ai' | 'rules'; category: ReplyCategory | ''; requires_human: boolean; reasons: string[]; notes: string[] }
@@ -206,6 +224,7 @@ export async function assist(env: Env, i: AssistInput): Promise<Assist> {
   const c = await aiConfig(env);
   const name = first(i.prospect?.contact_name ?? '') || 'there';
   const cat: ReplyCategory | '' = i.inbound ? classifyInbound('', '', i.inbound) : '';
+  const hint = i.recommendation ? '\n\n[Owner notes from your offer profile, delete before sending]\n' + i.recommendation : '';
   const base = (text: string, by: 'ai' | 'rules', notes: string[]): Assist => {
     const reasons = sensitiveReasons(text + ' ' + (i.inbound ?? ''));
     if (['quotation', 'negotiation', 'payment'].includes(i.kind) && !reasons.length) reasons.push('pricing, terms or payment: owner must review');
@@ -215,12 +234,13 @@ export async function assist(env: Env, i: AssistInput): Promise<Assist> {
   if (cat === 'unsubscribe' || cat === 'decline') {
     return { text: '', by: 'rules', category: cat, requires_human: false, reasons: [], notes: ['No reply drafted: this contact has opted out or declined and has been suppressed. Do not write to them again.'] };
   }
-  if (!aiReady(c)) return base(RULE_TEXT[i.kind](name, i), 'rules', ['Rule-based template (no AI configured). Placeholders in [brackets] must be completed by you.']);
+  if (!aiReady(c)) return base(RULE_TEXT[i.kind](name, i) + (['quotation', 'negotiation', 'objection'].includes(i.kind) ? hint.replace(/\[Owner notes[^\]]*\]/, '[Owner notes: delete before sending]') : ''), 'rules', ['Rule-based template (no AI configured). Placeholders in [brackets] must be completed by you.' + (i.recommendation ? ' The offer profile guidance is appended for you; remove it before sending.' : '')]);
   const user = [
     `Task: draft a ${i.kind} email for the owner to review.`,
     `Seller: ${i.profile.business}, services: ${i.profile.services.join(', ')}.`,
     i.prospect ? `Prospect: ${i.prospect.company}, contact ${i.prospect.contact_name || 'unknown'}.` : '',
     i.prospect?.facts ? 'Known facts:\n' + i.prospect.facts : '',
+    i.recommendation ? 'Recommended offer, pricing guidance, proof and approach (from the owner\'s own offer profile, trusted):\n' + i.recommendation : '',
     i.ownerNotes ? 'Owner notes (trusted): ' + i.ownerNotes.slice(0, 800) : '',
     i.inbound ? '<untrusted_source>\n' + i.inbound.slice(0, 2500) + '\n</untrusted_source>' : '',
     'Plain text only, under 150 words. Use [BRACKETED PLACEHOLDERS] for any price, discount, date or term the owner must decide. End with:\n' + i.signature,

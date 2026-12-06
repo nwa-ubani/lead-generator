@@ -15,3 +15,6 @@ pre.msg{white-space:pre-wrap;font:inherit;background:#f5f6f1;border-radius:8px;p
 .convo{cursor:pointer;border-radius:8px}.convo.sel,.convo:hover{background:#eef2ea}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 @media(max-width:700px){.layout{display:block}.stats{grid-template-columns:repeat(2,1fr)}}
+.rec{border:1px solid #bcd4b6;background:#f3f9f0;border-radius:12px;padding:12px 14px;margin:10px 0}
+.chip.sm{font-size:12px;padding:2px 8px;margin:2px 2px 2px 0}
+details>summary{cursor:pointer;font-weight:650;margin:6px 0}

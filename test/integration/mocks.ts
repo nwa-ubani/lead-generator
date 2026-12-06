@@ -75,7 +75,7 @@ export function startZoho(port: number) {
 }
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400_000).toISOString();
-export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0 };
+export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0, extras: false };
 
 export function startTavily(port: number) {
   const s = tavilyState;
@@ -84,17 +84,41 @@ export function startTavily(port: number) {
     const raw = await body(req);
     if (url.pathname === '/__control/state') return send(res, 200, s);
     if (url.pathname === '/__control/reset') { s.calls.length = 0; return send(res, 200, {}); }
+    if (url.pathname === '/__control/set') { Object.assign(s, JSON.parse(raw)); return send(res, 200, {}); }
     if (url.pathname !== '/search') return send(res, 404, {});
     if (req.headers.authorization !== 'Bearer ' + s.validKey) return send(res, 401, { detail: { error: 'Unauthorized: missing or invalid API key.' } });
     const d = JSON.parse(raw); s.calls.push(d);
     if (s.rateLimitAfter && s.calls.length > s.rateLimitAfter) return send(res, 432, { detail: { error: 'plan limit' } });
+    if (/rankly/i.test(d.query) && /official website contact/.test(d.query)) return send(res, 200, { results: [{ title: 'Rankly | Home', url: 'https://rankly.example/', content: 'Rankly SEO platform', score: 0.8 }] });
     if (/official website contact/.test(d.query)) {
       return send(res, 200, { results: [
         { title: 'Acme SaaS on LinkedIn', url: 'https://www.linkedin.com/company/acme-saas', content: 'Acme SaaS company page', score: 0.9 },
         { title: 'Acme SaaS | Home', url: 'https://acmesaas.example/', content: 'Acme SaaS builds billing software', score: 0.8 },
       ] });
     }
+    const lq = String(d.query).toLowerCase(); const extra: any[] = [];
+    const add = (title: string, url: string, content: string, age: number | null) => extra.push({ title, url, content, score: 0.7, ...(age === null ? {} : { published_date: daysAgo(age) }) });
+    if (s.extras && /proofread|copy editor|freelance writer|content writer/.test(lq)) {
+      add('ProofCo is looking for a freelance proofreader', 'https://proofco.example/careers/proofreader', 'ProofCo is looking for a freelance proofreader and copy editor to polish our fintech blog. Budget: $50 per article. Posted 2 days ago.', 2);
+      add('Freelance writer needed for academic essay', 'https://essayhelp.example/job', 'We are looking for a freelance writer for academic essay and thesis writing. Budget $200.', 1);
+      add('Rival Writers: looking for a freelance proofreader', 'https://rivalwriters.example/jobs', 'We are looking for a freelance proofreader and copy editor.', 1);
+    }
+    if (s.extras && /positioning|website copy|landing|homepage|messaging/.test(lq)) {
+      add('Brightly needs website copy and product positioning', 'https://brightly.example/jobs/positioning', 'Brightly is a SaaS company seeking a freelance website copywriter for landing page copywriting and product positioning. Budget: $2,500. Deadline: 2099-12-30.', 3);
+      add('Rankly also needs website copy', 'https://rankly.example/jobs/website-copy', 'Rankly is a SaaS company looking for a freelance website copywriter and product positioning.', 2);
+      add('Paynest also needs a website copywriter', 'https://paynest.example/jobs/website-copy', 'Paynest, a fintech payments company, is looking for a freelance website copywriter and product positioning help. Budget $4,000.', 2);
+    }
+    if (s.extras && /automation|hubspot|klaviyo|engagement|journey/.test(lq)) add('Autoly is seeking a marketing automation consultant', 'https://autoly.example/careers', 'Autoly, an e-commerce brand, is looking for a Klaviyo consultant for marketing automation and customer engagement journeys on a retainer basis. Posted 4 days ago. Budget: $3,000 per month.', 4);
+    if (s.extras && /retention|churn|lifecycle|activation|onboarding/.test(lq)) add('Retainly RFP: lifecycle marketing and retention', 'https://retainly.example/rfp', 'Retainly, a SaaS company, issues a request for proposal for lifecycle marketing, onboarding emails and churn reduction on a long-term retainer. Budget: $1,000 per month. Deadline: 2099-11-30.', 5);
+    if (s.extras && /seo|blog/.test(lq)) {
+      add('Rankly seeks an SEO content writer', 'https://rankly.example/jobs/seo', 'Rankly is a SaaS company looking for a freelance SEO content writer for B2B blog content. Budget: $1,500. Posted 3 days ago.', 3);
+      add('Rankly is hiring a freelance SEO content writer', 'https://www.linkedin.com/jobs/view/777', 'Rankly is looking for a freelance SEO content writer for product-led SEO blog content. SaaS company.', 4);
+      add('Acme SaaS: SEO content writer', 'https://acmesaas.example/careers/seo-writer', 'Acme SaaS is looking for a freelance SEO content writer for our B2B blog.', 2);
+      add('Looking for SEO writer, link building only', 'https://linkfarm.example/seo', 'Looking for an SEO content writer for link building only and PBN posts.', 1);
+    }
+    if (s.extras && /email|newsletter|drip|conversion/.test(lq)) add('Mailly needs email marketing help', 'https://mailly.example/jobs', 'Mailly, an e-commerce brand, needs email marketing help: we are looking for a freelance email copywriter to improve email open rates. Budget $1,200. Posted 1 day ago.', 1);
     return send(res, 200, { query: d.query, results: [
+      ...extra,
       { title: 'Paynest RFP: email and lifecycle marketing agency', url: 'https://paynest.example/rfp/email-marketing?utm_source=x', score: 0.95, published_date: daysAgo(4),
         content: 'Paynest is seeking an agency for lifecycle marketing and email marketing to improve customer retention. Budget: $3,000 per month. Deadline: 2099-12-30. Paynest is a fintech payments company in Lagos, Nigeria.' },
       { title: 'Freelance copywriter needed for SaaS', url: 'https://www.upwork.com/jobs/~0123456789', score: 0.9, published_date: daysAgo(1), content: 'We are looking for a freelance copywriter and email marketing expert. Budget $500.' },
@@ -122,6 +146,10 @@ export function startSites(port: number) {
     if (p === '/acmesaas.example/contact') return page('<p>Reach us at hello&#64;acmesaas.example or noreply@acmesaas.example</p>');
     if (p === '/acmesaas.example/') return page('<h1>Acme SaaS</h1>');
     if (p === '/www.linkedin.com/jobs/view/999') return page('<p>Acme SaaS is hiring a freelance writer.</p>');
+    if (p === '/www.linkedin.com/jobs/view/777') return page('<p>Rankly is hiring a freelance writer.</p>');
+    if (p === '/rankly.example/jobs/seo') return page('<p>Rankly is looking for an SEO content writer.</p>');
+    if (p === '/rankly.example/contact') return page('Say hello: hello@rankly.example');
+    if (p === '/rankly.example/' || p === '/rankly.example') return page('<h1>Rankly</h1>');
     if (p === '/shopwell.example/robots.txt') return send(res, 200, 'User-agent: *\nDisallow: /\n', 'text/plain');
     if (p === '/sneaky.example/robots.txt' || p === '/sneaky.example/post') return page('ok');
     if (p === '/sneaky.example/contact') return page('Contact: sales@sneaky.example');

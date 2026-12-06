@@ -15,7 +15,7 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     await page.goto(BASE + '/'); await page.fill('#email', 'owner@grownownow.com'); await page.fill('#password', 'correct horse battery staple 42'); await page.click('#go');
     await page.waitForURL(BASE + '/'); await page.waitForSelector('#tabs button');
     const tabs = await page.$$eval('#tabs button', (e) => e.map((x) => x.textContent));
-    assert.deepEqual(tabs.slice(-5), ['Offer & settings', 'Integrations', 'Outreach', 'Conversations', 'Autopilot'], 'tab order');
+    assert.deepEqual(tabs.slice(-6), ['Offer & settings', 'Offers', 'Integrations', 'Outreach', 'Conversations', 'Autopilot'], 'tab order');
     // every tab button is visible inside the viewport (no horizontal scrolling needed)
     for (const t of tabs) { const box = await page.locator(`#tabs button[data-tab="${t}"]`).boundingBox(); assert.ok(box && box.x >= 0 && box.x + box.width <= vp.width + 1, `${t} visible at ${vp.width}px`); }
     log(`navigation shows all ${tabs.length} tabs at ${vp.width}px`);
@@ -74,6 +74,39 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     await page.fill('#replyForm textarea', body.replace(/price|fee|cost/gi, 'scope')); await page.click('#replyForm button[type=submit]'); await page.waitForSelector('.bubble.pend');
     await page.click('.bubble.pend input[type=checkbox]'); await page.click('button[data-cv="approveReply"]'); await page.waitForTimeout(900);
     assert.match(await page.textContent('#cvThread'), /scheduled to send/); log('reply saved, approved and scheduled (sending is off, so nothing was sent)');
+
+    // ---- Offers tab ----
+    await page.click('#tabs button[data-tab="Offers"]'); await page.waitForSelector('#ofEditor', { state: 'attached' }); await page.waitForSelector('article.lead');
+    const n0 = await page.locator('article.lead').count(); assert.ok(n0 >= 6, 'six GrowNowNow offers listed'); log(`Offers tab lists ${n0} offers`);
+    await page.click('button[data-of="new"]'); await page.waitForSelector('#ofForm');
+    await page.fill('#of_name', 'UI Test Offer'); await page.click('#ofForm button[type=submit]'); await page.waitForSelector('#ofErr:not([hidden])');
+    assert.match(await page.textContent('#ofErr'), /search phrase/i); log('creating an active offer without search phrases is refused with a clear message');
+    await page.fill('#of_searchPhrases', 'ui widget phrase\nsecond phrase'); await page.fill('#of_priceFrom', '250'); await page.fill('#of_minDeal', '200'); await page.selectOption('#of_dealType', 'one_off'); await page.fill('#of_negativeKeywords', 'intern'); await page.fill('#of_proof', 'Delivered a widget project');
+    await page.click('#ofForm button[type=submit]'); await page.waitForSelector('article.lead:has-text("UI Test Offer")'); log('new offer created through the form');
+    await page.click('article.lead:has-text("UI Test Offer") button[data-of="edit"]'); await page.waitForSelector('#ofForm'); assert.equal(await page.inputValue('#of_priceFrom'), '250');
+    await page.fill('#of_priceFrom', '300'); await page.click('#ofForm button[type=submit]'); await page.waitForSelector('article.lead:has-text("from 300")'); log('editing an offer saves price changes');
+    await page.click('article.lead:has-text("UI Test Offer") button[data-of="toggle"]'); await page.waitForSelector('article.lead:has-text("UI Test Offer"):has-text("Paused")');
+    await page.click('article.lead:has-text("UI Test Offer") button[data-of="toggle"]'); await page.waitForSelector('article.lead:has-text("UI Test Offer"):has-text("Active")'); log('pause and activate work');
+    await page.selectOption('#of_strategy', 'long_term'); await page.click('button[data-of="preview"]'); await page.waitForFunction(() => /credit/.test(document.getElementById('ofPlan').textContent) && document.querySelectorAll('#ofPlan .listrow').length >= 3);
+    assert.match(await page.textContent('#ofPlan'), /Long-term contracts/); assert.match(await page.textContent('#ofPlan'), /UI Test Offer/); log('discovery plan preview lists real queries per active offer');
+    await page.fill('#of_markets', 'Kenya\nGhana'); await page.fill('#of_brandVoice', 'Plain and warm'); await page.fill('#of_competitors', 'rivalwriters.example'); await page.click('#profForm button[type=submit]'); await page.waitForTimeout(800);
+    await page.click('#tabs button[data-tab="Offer & settings"]'); await page.click('#tabs button[data-tab="Offers"]'); await page.waitForSelector('#profForm');
+    assert.match(await page.inputValue('#of_markets'), /Kenya/); assert.equal(await page.inputValue('#of_brandVoice'), 'Plain and warm'); log('extended business profile persists');
+    await page.fill('#of_markets', 'Nigeria\nUnited Kingdom'); await page.fill('#of_brandVoice', 'Professional and polite'); await page.click('#profForm button[type=submit]'); await page.waitForTimeout(600);
+    await page.click('article.lead:has-text("UI Test Offer") button[data-of="toggle"]'); await page.waitForSelector('article.lead:has-text("UI Test Offer"):has-text("Paused")');
+
+    // ---- Discovery run panel with offer selection ----
+    await page.click('#tabs button[data-tab="Autopilot"]'); await page.waitForSelector('#offerPick');
+    const boxes = await page.locator('[data-offer]').count(); assert.ok(boxes >= 6, 'offer checkboxes'); assert.ok(!(await page.textContent('#offerPick')).includes('UI Test Offer'), 'paused offers are not offered');
+    const firstName = (await page.locator('#offerPick label.radio b').first().textContent()).trim();
+    await page.uncheck('[data-offer] >> nth=0'); await page.check('[data-prio] >> nth=1'); await page.selectOption('#discStrategy', 'immediate_cash'); await page.click('button[data-ap="planPreview"]');
+    await page.waitForFunction(() => /Planned/.test(document.getElementById('discOut').textContent)); const planTxt = await page.textContent('#discOut');
+    assert.ok(!planTxt.includes(firstName), 'the unchecked offer is not in the plan'); assert.match(planTxt, /prioritised/); log('offer selection, goal and prioritisation drive the planned searches');
+    await page.click('button[data-ap="sub"][data-id="Prospects"]'); await page.waitForSelector('article.lead');
+    assert.ok((await page.locator('article.lead:has-text("Offer:")').count()) > 0, 'prospects show their matched offer');
+    await page.click('article.lead:has-text("Offer:") >> button[data-ap="recommend"] >> nth=0'); await page.waitForSelector('.rec'); assert.match(await page.textContent('.rec'), /Pricing/); log('sales recommendation renders offer, pricing, proof and approach');
+    await page.click('#tabs button[data-tab="Conversations"]'); await page.waitForSelector('.convo'); await page.click('.convo:has-text("aynest")'); await page.waitForSelector('#cvRec');
+    await page.waitForFunction(() => document.getElementById('cvRec').textContent.length > 40); log('Conversations shows the sales recommendation');
   }
   await b.close();
   if (errors.length) { console.log('BROWSER ERRORS\n' + errors.join('\n')); process.exit(1); }

@@ -6,6 +6,8 @@ import { inWindow, nextSlot } from './schedule.ts';
 import { audit, bounded, emailDomain, localDate, normEmail, now, validEmail } from './util.ts';
 import { ZohoError, sendMail, senderMatchesMailbox } from './zoho.ts';
 import { syncMailbox } from './sync.ts';
+import { listOffers } from './offers.ts';
+import { matchOffers } from './offers-core.ts';
 
 export type Mode = 'manual' | 'batch' | 'autopilot';
 
@@ -67,20 +69,31 @@ export async function createDraft(env: Env, prospectId: number, step: 'initial' 
   const kind = step === 'initial' ? 'initial' : 'followup';
   const dup = await env.DB.prepare("SELECT id FROM messages WHERE prospect_id=? AND kind=? AND sequence_no=? AND status NOT IN ('cancelled','blocked','failed')").bind(prospectId, kind, seq).first();
   if (dup) throw new HttpError(409, 'A message for this step already exists for this prospect.');
+  // One business is contacted once, whichever offer it was found through.
+  if (step === 'initial') {
+    const sameBiz = await env.DB.prepare(
+      `SELECT m.id FROM messages m JOIN prospects q ON q.id=m.prospect_id WHERE q.id<>? AND m.kind='initial' AND m.status NOT IN ('cancelled','blocked','failed')
+         AND ((q.domain<>'' AND q.domain=?) OR lower(m.to_email)=lower(?)) LIMIT 1`,
+    ).bind(prospectId, p.domain || '\u0000', p.contact_email).first();
+    if (sameBiz) throw new HttpError(409, 'This business already has an outreach message (found through another offer or listing). It will not be contacted twice.');
+  }
+  const offers = await listOffers(env, true);
+  let offer = offers.find((o) => o.id === p.offer_id) ?? null;
+  if (!offer && offers.length) { const m = matchOffers(p.evidence, offers, p.segment)[0]; offer = m ? offers.find((o) => o.id === m.offerId) ?? null : null; }
   const draft = await draftOutreach(env, {
     prospect: { company: p.company, contact_name: p.contact_name, contact_email: p.contact_email, source_url: p.source_url, source_title: p.source_title, evidence: p.evidence, segment: p.segment, facts: JSON.parse(p.facts) },
-    profile, signature: c.signature, step,
+    profile, signature: c.signature, step, offer,
   });
-  const allowed = p.evidence + ' ' + p.facts;
+  const allowed = p.evidence + ' ' + p.facts + ' ' + (offer?.proof ?? '') + ' ' + profile.credentials;
   const reasons = [...sensitiveReasons(draft.body), ...unsupportedClaims(draft.body, allowed)];
   const parent = seq > 0 ? await env.DB.prepare("SELECT id FROM messages WHERE prospect_id=? AND kind='initial' AND status='sent'").bind(prospectId).first<{ id: number }>() : null;
   if (seq > 0 && !parent) throw new HttpError(400, 'A follow-up needs a sent initial message.');
   const r = await env.DB.prepare(
-    `INSERT INTO messages(prospect_id,kind,sequence_no,to_email,subject,body,status,drafted_by,requires_human,human_reason,parent_message_id,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,'pending_approval',?,?,?,?,?,?)`,
-  ).bind(prospectId, kind, seq, normEmail(p.contact_email), draft.subject, draft.body, draft.by, reasons.length ? 1 : 0, reasons.join('; '), parent?.id ?? 0, now(), now()).run();
+    `INSERT INTO messages(prospect_id,kind,sequence_no,to_email,subject,body,status,drafted_by,requires_human,human_reason,parent_message_id,created_at,updated_at,offer_id)
+     VALUES(?,?,?,?,?,?,'pending_approval',?,?,?,?,?,?,?)`,
+  ).bind(prospectId, kind, seq, normEmail(p.contact_email), draft.subject, draft.body, draft.by, reasons.length ? 1 : 0, reasons.join('; '), parent?.id ?? 0, now(), now(), offer?.id ?? 0).run();
   await env.DB.prepare("UPDATE prospects SET status=CASE WHEN status IN ('qualified','needs_contact','discovered') THEN 'drafted' ELSE status END, analysis=?, updated_at=? WHERE id=?")
-    .bind(JSON.stringify({ problems: draft.problems, offer: draft.offer, notes: draft.notes, by: draft.by }), now(), prospectId).run();
+    .bind(JSON.stringify({ problems: draft.problems, offer: offer?.name ?? draft.offer, notes: draft.notes, by: draft.by }), now(), prospectId).run();
   return { id: r.meta.last_row_id as number, ...draft, requires_human: reasons.length > 0, reasons };
 }
 

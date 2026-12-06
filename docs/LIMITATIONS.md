@@ -32,3 +32,11 @@ Read this before the first live campaign.
 * **V2 workspace sync** stores your offer and opportunities as one JSON document with version checking. Two browsers editing at once will get a "reload" prompt rather than a silent overwrite.
 * **Marketplace** keeps the V2 model (public requests, private keys) with IP rate limits. It has no moderation tools.
 * Vercel Pro was **not confirmed**, so Vercel support was not built.
+
+## Offers
+* **Matching is keyword based**, not semantic. An offer's search phrases, buying signals and industries decide what matches; thin phrases mean weak matches. Use the discovery plan preview and the match scores to tune them.
+* **Negative keywords filter results after search.** Tavily is not given exclusion operators, so a negative keyword saves no credits; it only keeps bad results out.
+* **Budget comparison never converts currencies.** A budget in another currency than the offer is shown but not judged.
+* **Capacity is informational.** Weekly capacity is shown in recommendations; the app does not track how much work you have already sold.
+* **The goal (cash or long-term) shifts search effort and ordering.** It does not change qualification scores or guarantee cash.
+* **The starter GrowNowNow offers are drafts.** Prices, proof and delivery terms are intentionally empty until you add them.

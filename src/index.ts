@@ -5,8 +5,11 @@ import { getSetting, invalidateSettings, publicSettings, setSetting, deleteSetti
 import * as zoho from './zoho.ts';
 import { testTavily, creditsUsedToday, dailyLimit } from './tavily.ts';
 import { testAi, assist, aiConfig, aiReady, listModels } from './ai.ts';
-import { enrichProspect, getProfile, runDiscovery } from './discovery.ts';
-import { DEFAULT_PROFILE, extractDate, availability, exclusionReason, extractSignals, scoreLead, inferCountry, inferSegment, timezoneFor, parseProfile } from './discovery-core.ts';
+import { enrichProspect, getProfile, runDiscovery, previewDiscovery } from './discovery.ts';
+import * as offersApi from './offers.ts';
+import { offerReadiness, matchOffers, parseMoney, budgetFit, priorityScore, type Strategy } from './offers-core.ts';
+import { recommend, recommendationText } from './recommend.ts';
+import { DEFAULT_PROFILE, extractDate, findBudget, availability, exclusionReason, extractSignals, scoreLead, inferCountry, inferSegment, timezoneFor, parseProfile } from './discovery-core.ts';
 import * as out from './outreach.ts';
 import { syncMailbox, syncStatus, setState, getState } from './sync.ts';
 import * as market from './marketplace.ts';
@@ -204,9 +207,20 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === '/api/control/run-now' && method === 'POST') return json({ ok: true, report: await runScheduled(env, 'manual') });
 
   // Discovery and prospects
-  if (path === '/api/discovery/run' && method === 'POST') return json(await runDiscovery(env, { maxQueries: body.max_queries ? bounded(body.max_queries, 1, 20, 12) : undefined }));
-  if (path === '/api/discovery/profile' && method === 'GET') return json(await getProfile(env));
-  if (path === '/api/discovery/profile' && method === 'PUT') {
+  if (path === '/api/discovery/run' && method === 'POST') return json(await runDiscovery(env, discoveryOpts(body)));
+  if (path === '/api/discovery/preview' && method === 'POST') return json(await previewDiscovery(env, discoveryOpts(body)));
+  if (path === '/api/offers' && method === 'GET') return json(await offersOverview(env));
+  if (path === '/api/offers' && method === 'POST') return json({ id: await offersApi.createOffer(env, body) }, 201);
+  if (path === '/api/offers/seed-grownownow' && method === 'POST') return json(await offersApi.seedGrowNowNow(env), 201);
+  n = id(/^\/api\/offers\/(\d+)$/);
+  if (n && method === 'PUT') { await offersApi.updateOffer(env, n, body); return json({ ok: true }); }
+  if (n && method === 'DELETE') { await offersApi.deleteOffer(env, n); return json({ ok: true }); }
+  n = id(/^\/api\/offers\/(\d+)\/status$/);
+  if (n && method === 'POST') { await offersApi.setOfferStatus(env, n, str(body.status, 10)); return json({ ok: true }); }
+  n = id(/^\/api\/prospects\/(\d+)\/recommendation$/);
+  if (n && method === 'GET') { const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(n).first<any>(); if (!p) throw new HttpError(404, 'Prospect not found'); return json(await recommend(env, p)); }
+  if ((path === '/api/discovery/profile' || path === '/api/profile') && method === 'GET') return json(await getProfile(env));
+  if ((path === '/api/discovery/profile' || path === '/api/profile') && method === 'PUT') {
     const p = parseProfile(JSON.stringify(body));
     await setSetting(env, 'business_profile', JSON.stringify(p));
     return json(p);
@@ -227,9 +241,9 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === '/api/messages' && method === 'GET') {
     const st = url.searchParams.get('status');
     const rows = st
-      ? (await env.DB.prepare('SELECT m.*, p.company, p.timezone, p.score FROM messages m JOIN prospects p ON p.id=m.prospect_id WHERE m.status=? ORDER BY m.id DESC LIMIT 200').bind(st).all<any>()).results
-      : (await env.DB.prepare('SELECT m.*, p.company, p.timezone, p.score FROM messages m JOIN prospects p ON p.id=m.prospect_id ORDER BY m.id DESC LIMIT 200').all<any>()).results;
-    return json({ messages: rows });
+      ? (await env.DB.prepare('SELECT m.*, p.company, p.timezone, p.score, o.name offer_name FROM messages m JOIN prospects p ON p.id=m.prospect_id LEFT JOIN offers o ON o.id=m.offer_id WHERE m.status=? ORDER BY m.id DESC LIMIT 200').bind(st).all<any>()).results
+      : (await env.DB.prepare('SELECT m.*, p.company, p.timezone, p.score, o.name offer_name FROM messages m JOIN prospects p ON p.id=m.prospect_id LEFT JOIN offers o ON o.id=m.offer_id ORDER BY m.id DESC LIMIT 200').all<any>()).results;
+    return json({ messages: rows.map((r) => ({ ...r, offer_name: r.offer_name ?? '' })) });
   }
   if (path === '/api/messages/approve' && method === 'POST') {
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter((x: number) => Number.isInteger(x) && x > 0);
@@ -276,14 +290,14 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === '/api/assist' && method === 'POST') {
     const profile = await getProfile(env);
     const c = await out.control(env);
-    let prospect;
+    let prospect; let recText = '';
     if (body.prospect_id) {
       const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(Number(body.prospect_id)).first<any>();
-      if (p) prospect = { company: p.company, contact_name: p.contact_name, facts: JSON.parse(p.facts).map((f: any) => '- ' + f.claim).join('\n') };
+      if (p) { prospect = { company: p.company, contact_name: p.contact_name, facts: JSON.parse(p.facts).map((f: any) => '- ' + f.claim).join('\n') }; recText = recommendationText(await recommend(env, p)); }
     }
     const kinds = ['reply', 'objection', 'negotiation', 'quotation', 'followup', 'payment', 'repeat'];
     const kind = kinds.includes(body.kind) ? body.kind : 'reply';
-    return json(await assist(env, { kind, inbound: str(body.inbound, 3000), prospect, profile, signature: c.signature, ownerNotes: str(body.notes, 800) }));
+    return json(await assist(env, { kind, recommendation: recText, inbound: str(body.inbound, 3000), prospect, profile, signature: c.signature, ownerNotes: str(body.notes, 800) }));
   }
   if (path === '/api/coach' && method === 'POST') {
     // V2 compatibility: reply coach
@@ -325,6 +339,7 @@ async function saveSettings(env: Env, body: Record<string, any>) {
       case 'daily_initial_limit': await setSetting(env, k, String(Math.min(bounded(env.PILOT_MAX_INITIAL_PER_DAY, 1, 100, 5), bounded(v, 0, 100, 5)))); break;
       case 'tavily_daily_limit': await setSetting(env, k, String(Math.min(bounded(env.TAVILY_DAILY_HARD_CAP, 1, 1000, 20), bounded(v, 0, 1000, 20)))); break;
       case 'auto_discovery': await setSetting(env, k, v === '1' ? '1' : '0'); break;
+      case 'discovery_strategy': await setSetting(env, k, ['balanced', 'immediate_cash', 'long_term'].includes(v) ? v : 'balanced'); break;
       default:
         if (v === '' && SECRET_KEYS.has(k)) await deleteSetting(env, k); else await setSetting(env, k, v.slice(0, 2000));
     }
@@ -359,12 +374,13 @@ async function dashboard(env: Env) {
 
 async function listProspects(env: Env, url: URL) {
   const st = url.searchParams.get('status');
+  const base = 'SELECT p.*, COALESCE(o.name,\'\') offer_name FROM prospects p LEFT JOIN offers o ON o.id=p.offer_id';
   const rows = (st
-    ? await env.DB.prepare('SELECT * FROM prospects WHERE status=? ORDER BY score DESC, id DESC LIMIT 300').bind(st).all<any>()
-    : await env.DB.prepare('SELECT * FROM prospects ORDER BY score DESC, id DESC LIMIT 300').all<any>()).results;
+    ? await env.DB.prepare(base + ' WHERE p.status=? ORDER BY p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300').bind(st).all<any>()
+    : await env.DB.prepare(base + ' ORDER BY p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300').all<any>()).results;
   return { prospects: rows.map(shape) };
 }
-const shape = (p: any) => ({ ...p, intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null });
+const shape = (p: any) => ({ ...p, offer_match: JSON.parse(p.offer_match || '[]'), intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null });
 
 async function getProspect(env: Env, id: number) {
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(id).first<any>();
@@ -395,13 +411,20 @@ async function addProspect(env: Env, d: Record<string, any>) {
   const given = str(d.published_at, 10);
   const date = given ? { date: given, basis: 'text' as const } : extractDate(evidence, source, undefined, today);
   const av = availability(evidence, date, today);
-  const sc = scoreLead({ text: evidence, signals, date, avail: av.value, today, contactEmail: email, contactIsOfficial: !!email, contactRole: str(d.contact_role, 80), contactChannels: 0, services: profile.services, audiences: profile.audiences, segment });
+  const offers = await offersApi.listOffers(env, true);
+  const ms = offers.length ? matchOffers(evidence, offers, segment) : [];
+  const offer = ms.length ? offers.find((o) => o.id === ms[0].offerId) ?? null : null;
+  const bud = findBudget(evidence), money = bud.amount ? parseMoney(bud.amount) : null, bf = budgetFit(offer, money);
+  const sc = scoreLead({ text: evidence, signals, date, avail: av.value, today, contactEmail: email, contactIsOfficial: !!email, contactRole: str(d.contact_role, 80), contactChannels: 0, services: profile.services, audiences: profile.audiences, segment,
+    offer: offer ? { name: offer.name, relevance: ms[0].score, decisionMakers: offer.decisionMakers, budgetFitNote: bf.note, budgetFit: bf.fit } : null });
+  const strategy = ((await getSetting(env, 'discovery_strategy')) || 'balanced') as Strategy;
+  const prio = priorityScore(sc.total, signals.map((s) => s.type), !!bud.amount, offer, strategy, evidence, av.value);
   const facts = [{ claim: 'Added manually from ' + source, source }, ...(email ? [{ claim: `Contact ${email} published at ${contactSrc}`, source: contactSrc }] : [])];
   const r = await env.DB.prepare(
-    `INSERT INTO prospects(company,domain,contact_name,contact_role,contact_email,contact_source_url,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO prospects(company,domain,contact_name,contact_role,contact_email,contact_source_url,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).bind(company, domainOf(contactSrc || source), str(d.contact_name, 120), str(d.contact_role, 80), email, contactSrc, source, str(d.source_title, 200) || company, date.date, evidence, JSON.stringify(signals), JSON.stringify(facts),
-    JSON.stringify([{ claim: 'Availability: ' + av.value, basis: av.basis }]), av.value, country, timezoneFor(country, tz), segment, sc.total, JSON.stringify(sc.breakdown), email ? 'qualified' : 'needs_contact', 'manual', now(), now()).run();
+    JSON.stringify([{ claim: 'Availability: ' + av.value, basis: av.basis }]), av.value, country, timezoneFor(country, tz), segment, sc.total, JSON.stringify(sc.breakdown), email ? 'qualified' : 'needs_contact', 'manual', now(), now(), offer?.id ?? 0, JSON.stringify(ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }))), prio).run();
   return { id: r.meta.last_row_id, score: sc.total };
 }
 
@@ -508,5 +531,26 @@ async function integrationStatus(env: Env) {
     ai: { provider: ai.provider, model: ai.model, keySet: !!ai.key, configured: aiReady(ai), baseUrl: ai.baseUrl, lastTest: await test('last_test_ai') },
     scheduler: { cron: 'Every 10 minutes', lastRun: lastRun ? { ...JSON.parse(lastRun.v), recordedAt: lastRun.at } : null },
     outreach: { mode: c.mode, paused: c.paused, sendEnabled: c.sendEnabled, campaignApproved: c.campaignApproved, initialLimit: c.initialLimit, pilotMax: c.pilotMax, followupLimit: c.followupLimit, gapDays: c.gapDays, maxFollowups: c.maxFollowups, window: c.window, tz: c.tz, messageCounts: counts },
+  };
+}
+
+
+function discoveryOpts(body: Record<string, any>) {
+  const ids = (v: unknown) => (Array.isArray(v) ? v.map(Number).filter((x) => Number.isInteger(x) && x > 0) : undefined);
+  const s = String(body.strategy ?? '');
+  return {
+    maxQueries: body.max_queries ? bounded(body.max_queries, 1, 20, 12) : undefined,
+    offerIds: ids(body.offer_ids), prioritizeIds: ids(body.prioritize_ids),
+    strategy: (['balanced', 'immediate_cash', 'long_term'].includes(s) ? s : undefined) as Strategy | undefined,
+  };
+}
+
+async function offersOverview(env: Env) {
+  const offers = await offersApi.listOffers(env);
+  const counts = (await env.DB.prepare('SELECT offer_id, count(*) n, sum(CASE WHEN status IN (\'contacted\',\'replied\',\'in_conversation\',\'quote_sent\',\'won\') THEN 1 ELSE 0 END) engaged, sum(CASE WHEN status=\'won\' THEN 1 ELSE 0 END) won, sum(paid_amount) paid FROM prospects GROUP BY offer_id').all<any>()).results;
+  const by = new Map<number, any>(counts.map((c) => [c.offer_id, c]));
+  return {
+    strategy: (await getSetting(env, 'discovery_strategy')) || 'balanced',
+    offers: offers.map((o) => ({ ...o, readiness: offerReadiness(o), stats: { prospects: by.get(o.id)?.n ?? 0, engaged: by.get(o.id)?.engaged ?? 0, won: by.get(o.id)?.won ?? 0, paid: by.get(o.id)?.paid ?? 0 } })),
   };
 }
