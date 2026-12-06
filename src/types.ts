@@ -1,6 +1,5 @@
 export interface Env {
   DB: D1Database;
-  ASSETS: Fetcher;
   /** base64, 32 random bytes. Encrypts credentials stored in D1. Set with `wrangler secret put MASTER_KEY`. */
   MASTER_KEY: string;
   /** One-time token that allows creating the first (owner) account. */

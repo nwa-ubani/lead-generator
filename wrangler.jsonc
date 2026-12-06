@@ -4,21 +4,18 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "assets": {
-    "directory": "./public",
-    "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/login", "/login.html", "/", "/index.html", "/app.js", "/platform.js", "/styles.css"]
-  },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "gmnc",
       // Replace with the id printed by: npx wrangler d1 create gmnc
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "ae73c7bc-beba-4292-a1b5-5f647638d22f",
       "migrations_dir": "migrations"
     }
   ],
   // Mailbox sync, due-message processing and (optional) discovery run from here. Free plan allows cron triggers.
+  "workers_dev": true,
+  "preview_urls": false,
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
     "PILOT_MAX_INITIAL_PER_DAY": "5",

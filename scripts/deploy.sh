@@ -20,7 +20,7 @@ echo "Applying migrations..."
 npx wrangler d1 migrations apply gmnc --remote
 
 # Deploy first so the Worker exists, then add secrets.
-npx wrangler deploy
+npm run deploy
 
 SECRETS_FILE=.deploy-secrets.txt
 if ! npx wrangler secret list 2>/dev/null | grep -q MASTER_KEY; then

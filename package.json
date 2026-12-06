@@ -4,14 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --local --port 8787",
-    "typecheck": "tsc --noEmit",
+    "build:assets": "node scripts/build-assets.mjs",
+    "dev": "npm run build:assets && wrangler dev --local --port 8787",
+    "typecheck": "npm run build:assets && tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply gmnc --local",
     "db:migrate:remote": "wrangler d1 migrations apply gmnc --remote",
     "test:unit": "node --import tsx --test test/unit/*.test.ts",
     "test:integration": "node --import tsx test/integration/run.ts",
     "test": "npm run typecheck && npm run test:unit && npm run test:integration",
-    "deploy": "wrangler deploy"
+    "deploy": "npm run build:assets && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261201.1",

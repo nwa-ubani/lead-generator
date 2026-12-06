@@ -11,6 +11,7 @@ import * as out from './outreach.ts';
 import { syncMailbox, syncStatus } from './sync.ts';
 import * as market from './marketplace.ts';
 import { constantTimeEqual } from './crypto.ts';
+import { ASSETS } from './assets.generated.ts';
 
 const SEC_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -61,15 +62,17 @@ async function route(req: Request, env: Env): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
 
-  // ---- pages ----
+  // ---- pages (static files are embedded in the Worker) ----
   if (!path.startsWith('/api/')) {
-    if (path === '/login' || path === '/login.html') return env.ASSETS.fetch(new Request(url.origin + '/login', req));
+    const asset = (p: string) => { const a = ASSETS[p]; return a ? new Response(a.body, { headers: { 'Content-Type': a.type, 'Cache-Control': p.endsWith('.html') ? 'no-store' : 'no-cache' } }) : new Response('Not found', { status: 404 }); };
+    if (path === '/login' || path === '/login.html') return asset('/login.html');
     if (path === '/' || path === '/index.html') {
       const u = await currentUser(env, req);
       if (!u) return Response.redirect(url.origin + '/login', 302);
-      return env.ASSETS.fetch(new Request(url.origin + '/', req));
+      return asset('/index.html');
     }
-    return env.ASSETS.fetch(req);
+    if (path === '/app.js' || path === '/platform.js' || path === '/styles.css' || path === '/login.js') return asset(path);
+    return new Response('Not found', { status: 404 });
   }
 
   // ---- scheduled-job endpoint (shared secret) ----
