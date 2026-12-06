@@ -233,3 +233,19 @@ export async function assist(env: Env, i: AssistInput): Promise<Assist> {
     return base(RULE_TEXT[i.kind](name, i), 'rules', ['AI call failed (' + (e.message ?? '').slice(0, 80) + '); rule-based template shown instead.']);
   }
 }
+
+/** Lists the models the saved key can use (free call). Used by the model picker in Integrations. */
+export async function listModels(env: Env): Promise<string[]> {
+  const c = await aiConfig(env);
+  if (c.provider === 'none' || !c.key) throw new HttpError(400, 'Choose a provider and save the API key first.');
+  checkBase(env, c.baseUrl);
+  const url = c.provider === 'anthropic' ? c.baseUrl + '/v1/models?limit=100' : c.baseUrl + '/models';
+  const headers: Record<string, string> = c.provider === 'anthropic' ? { 'x-api-key': c.key, 'anthropic-version': '2023-06-01' } : { Authorization: 'Bearer ' + c.key };
+  let res: Response;
+  try { res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) }); } catch { throw new HttpError(502, 'Could not reach the AI provider.'); }
+  const j: any = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 403) throw new HttpError(400, 'The AI provider rejected the API key (' + res.status + ').');
+  if (!res.ok) throw new HttpError(502, 'The provider could not list models (' + res.status + '). Type the model name by hand.');
+  const ids = (Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : []).map((m: any) => String(m.id ?? m.name ?? '')).filter(Boolean);
+  return [...new Set<string>(ids)].sort().slice(0, 300);
+}

@@ -3,7 +3,7 @@
 A single-owner, server-backed sales platform for GrowNowNow. It replaces the V3 local pilot with a hosted
 Cloudflare Worker, a persistent D1 database, encrypted integration settings and a protected scheduler.
 All V2 features (offer setup, lead qualification, sales desk, pipeline, buyer marketplace, quotes, payments
-ledger, repeat sales) are preserved in the same interface. Two new tabs were added: **Autopilot** and **Integrations**.
+ledger, repeat sales) are preserved in the same interface. New tabs, in order after Offer & settings: **Integrations** (Zoho Mail, Tavily, AI provider, outreach automation, logs), **Outreach** (approval queue, scheduled, sent, needs attention, follow-ups, calendar), **Conversations** (threads, replies, reply approval) and **Autopilot** (discovery, prospects, assistant, sales, do-not-contact).
 
 ## What it does
 
@@ -48,7 +48,7 @@ npm run dev                      # http://localhost:8787
 ## Tests
 
 ```bash
-npm test          # typecheck + 18 unit tests + 61 integration tests (local Worker, local D1, mock providers)
+npm test          # typecheck + 18 unit tests + 71 integration tests (including an authenticated browser run) (local Worker, local D1, mock providers)
 ```
 
 Read [docs/TESTING.md](docs/TESTING.md) and [docs/LIMITATIONS.md](docs/LIMITATIONS.md) before relying on this.

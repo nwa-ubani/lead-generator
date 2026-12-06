@@ -6,7 +6,7 @@ import { setSetting } from './settings.ts';
 
 const FREE_MAIL = new Set(['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'proton.me', 'protonmail.com', 'aol.com', 'live.com', 'zoho.com', 'yandex.com', 'mail.com']);
 
-async function setState(env: Env, k: string, v: string) {
+export async function setState(env: Env, k: string, v: string) {
   await env.DB.prepare('INSERT INTO sync_state(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at').bind(k, v, now()).run();
 }
 
@@ -110,3 +110,8 @@ async function applyEffect(env: Env, p: any, cls: string, m: MailItem) {
   await audit(env, 'suppressed', `prospect ${p.id}: ${status}`);
 }
 export { setSetting, suppress };
+
+export async function getState(env: Env, k: string): Promise<{ v: string; at: number } | null> {
+  const r = await env.DB.prepare('SELECT v, updated_at FROM sync_state WHERE k=?').bind(k).first<any>();
+  return r ? { v: r.v, at: r.updated_at } : null;
+}

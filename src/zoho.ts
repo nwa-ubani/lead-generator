@@ -185,7 +185,7 @@ export async function getFolders(env: Env): Promise<{ inbox: string; sent: strin
 }
 
 export interface SendResult { messageId: string; threadId: string }
-export interface SendArgs { to: string; subject: string; content: string; replyToMessageId?: string }
+export interface SendArgs { to: string; subject: string; content: string; replyToMessageId?: string; noBcc?: boolean }
 
 /**
  * Sends from the official mailbox so a copy lands in the Zoho Sent folder.
@@ -197,7 +197,7 @@ export async function sendMail(env: Env, a: SendArgs): Promise<SendResult> {
   const payload: Record<string, unknown> = {
     fromAddress: c.sender, toAddress: a.to, subject: a.subject, content: a.content, mailFormat: 'plaintext', askReceipt: 'no',
   };
-  if (c.bcc) payload.bccAddress = c.bcc;
+  if (c.bcc && !a.noBcc) payload.bccAddress = c.bcc;
   let path = `/api/accounts/${id}/messages`;
   if (a.replyToMessageId) {
     path += '/' + encodeURIComponent(a.replyToMessageId);

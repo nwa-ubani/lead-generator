@@ -28,6 +28,7 @@ export function startZoho(port: number) {
     }
     if (url.pathname === '/__control/state') return send(res, 200, { sendCalls: s.sendCalls, sent: s.sent.length, tokenCalls: s.tokenCalls });
     if (url.pathname === '/__control/set') { Object.assign(s, JSON.parse(raw)); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/__control/addcode') { s.validCodes.add(JSON.parse(raw).code); return send(res, 200, { ok: true }); }
     if (url.pathname === '/__control/preseed-sent') {
       const d = JSON.parse(raw); const id = String(s.nextId++);
       s.sent.unshift({ messageId: id, folderId: '2', fromAddress: 'hello@grownownow.com', toAddress: d.to, subject: d.subject ?? 'Earlier outreach', summary: 'earlier', receivedTime: String(Date.now() - 20 * 86400_000), threadId: 'old-' + id });
@@ -136,6 +137,7 @@ export function startAi(port: number) {
     const raw = await body(req);
     if (url.pathname === '/__control/set') { Object.assign(aiState, JSON.parse(raw)); return send(res, 200, {}); }
     if (url.pathname === '/__control/state') return send(res, 200, aiState);
+    if (url.pathname === '/v1/models') return req.headers.authorization === 'Bearer ai-key-test-1234' ? send(res, 200, { data: [{ id: 'test-model' }, { id: 'test-model-large' }] }) : send(res, 401, { error: { message: 'bad key' } });
     if (url.pathname !== '/v1/chat/completions') return send(res, 404, {});
     if (req.headers.authorization !== 'Bearer ai-key-test-1234') return send(res, 401, { error: { message: 'bad key' } });
     const d = JSON.parse(raw); aiState.calls.push(d);

@@ -4,11 +4,11 @@ import { audit, json, now, readJson, str, bounded, validEmail, normEmail, domain
 import { getSetting, invalidateSettings, publicSettings, setSetting, deleteSetting, WRITABLE_KEYS, SECRET_KEYS } from './settings.ts';
 import * as zoho from './zoho.ts';
 import { testTavily, creditsUsedToday, dailyLimit } from './tavily.ts';
-import { testAi, assist, aiConfig, aiReady } from './ai.ts';
+import { testAi, assist, aiConfig, aiReady, listModels } from './ai.ts';
 import { enrichProspect, getProfile, runDiscovery } from './discovery.ts';
 import { DEFAULT_PROFILE, extractDate, availability, exclusionReason, extractSignals, scoreLead, inferCountry, inferSegment, timezoneFor, parseProfile } from './discovery-core.ts';
 import * as out from './outreach.ts';
-import { syncMailbox, syncStatus } from './sync.ts';
+import { syncMailbox, syncStatus, setState, getState } from './sync.ts';
 import * as market from './marketplace.ts';
 import { constantTimeEqual } from './crypto.ts';
 import { ASSETS } from './assets.generated.ts';
@@ -45,7 +45,18 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-export async function runScheduled(env: Env) {
+export async function runScheduled(env: Env, source = 'cron') {
+  try {
+    const t = await runScheduledInner(env);
+    await setState(env, 'scheduler_last_run', JSON.stringify({ at: now(), source, ok: !t.syncError, report: t }));
+    return t;
+  } catch (e: any) {
+    await setState(env, 'scheduler_last_run', JSON.stringify({ at: now(), source, ok: false, error: String(e.message).slice(0, 300) }));
+    throw e;
+  }
+}
+
+async function runScheduledInner(env: Env) {
   const t = await out.tick(env);
   const c = await out.control(env);
   if (!c.paused && (await getSetting(env, 'auto_discovery')) === '1' && (await getSetting(env, 'tavily_api_key'))) {
@@ -71,7 +82,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       if (!u) return Response.redirect(url.origin + '/login', 302);
       return asset('/index.html');
     }
-    if (path === '/app.js' || path === '/platform.js' || path === '/styles.css' || path === '/login.js') return asset(path);
+    if (ASSETS[path] && !path.endsWith('.html')) return asset(path);
     return new Response('Not found', { status: 404 });
   }
 
@@ -80,11 +91,11 @@ async function route(req: Request, env: Env): Promise<Response> {
     const secret = req.headers.get('X-Job-Secret') ?? '';
     if (env.JOB_SECRET && env.JOB_SECRET.length >= 16 && constantTimeEqual(secret, env.JOB_SECRET)) {
       await rateLimit(env, 'job:' + ip(req), 30, 600);
-      return json({ ok: true, report: await runScheduled(env) });
+      return json({ ok: true, report: await runScheduled(env, 'job endpoint') });
     }
     await requireUser(env, req);
     checkCsrf(req);
-    return json({ ok: true, report: await runScheduled(env) });
+    return json({ ok: true, report: await runScheduled(env, 'job endpoint') });
   }
 
   checkCsrf(req);
@@ -115,6 +126,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   const user = await requireUser(env, req);
   const body = method === 'GET' || method === 'DELETE' ? {} : await readJson(req, 128_000);
   const id = (re: RegExp) => { const m = path.match(re); return m ? Number(m[1]) : 0; };
+  let n = 0;
 
   if (path === '/api/auth/me') return json({ email: user.email });
   if (path === '/api/auth/password' && method === 'POST') { await changePassword(env, user.id, body); return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie('', 0, isSecure(req)) }); }
@@ -146,15 +158,40 @@ async function route(req: Request, env: Env): Promise<Response> {
     await audit(env, 'zoho_connected', 'account ' + r.accountId, user.email);
     return json({ ok: true, accountId: r.accountId, senderMatched: r.matched, addresses: r.addresses });
   }
-  if (path === '/api/integrations/zoho/test' && method === 'POST') return json(await zoho.testConnection(env));
+  if (path === '/api/integrations/zoho/test' && method === 'POST') { const r = await zoho.testConnection(env); await setState(env, 'last_test_zoho', JSON.stringify({ ok: r.ok, steps: r.steps })); return json(r); }
   if (path === '/api/integrations/zoho/disconnect' && method === 'POST') {
     for (const k of ['zoho_refresh_token', 'zoho_access_token', 'zoho_access_expiry', 'zoho_account_id']) await deleteSetting(env, k);
     await out.disableSending(env);
     await audit(env, 'zoho_disconnected', '', user.email);
     return json({ ok: true });
   }
-  if (path === '/api/integrations/tavily/test' && method === 'POST') return json(await testTavily(env));
-  if (path === '/api/integrations/ai/test' && method === 'POST') return json(await testAi(env));
+  if (path === '/api/integrations/tavily/test' && method === 'POST') { const r = await testTavily(env); await setState(env, 'last_test_tavily', JSON.stringify(r)); return json(r); }
+  if (path === '/api/integrations/ai/test' && method === 'POST') { const r = await testAi(env); await setState(env, 'last_test_ai', JSON.stringify(r)); return json(r); }
+
+  if (path === '/api/integrations/status' && method === 'GET') return json(await integrationStatus(env));
+  if (path === '/api/integrations/ai/models' && method === 'GET') return json({ models: await listModels(env) });
+  if (path === '/api/integrations/zoho/send-test' && method === 'POST') {
+    await rateLimit(env, 'zoho-send-test', 5, 3600);
+    const [sender, bcc] = [await getSetting(env, 'sender_address'), await getSetting(env, 'bcc_address')];
+    const allowed = [...new Set([bcc, sender, user.email].filter(Boolean).map((x) => x.toLowerCase()))];
+    const alias: Record<string, string> = { bcc: bcc.toLowerCase(), sender: sender.toLowerCase(), owner: user.email.toLowerCase() };
+    const wanted = str(body.to, 254).toLowerCase();
+    const to = alias[wanted] ?? (wanted || allowed[0]);
+    if (!to) throw new HttpError(400, 'No recipient available. Save an optional BCC address or use your sender address.');
+    if (!allowed.includes(to)) throw new HttpError(400, 'A test email can only go to your own addresses: ' + allowed.join(', '));
+    if (!(await zoho.senderMatchesMailbox(env))) throw new HttpError(400, 'The sender address does not belong to the connected Zoho mailbox. Run Test connection for details.');
+    const r = await zoho.sendMail(env, { to, subject: 'GetMyNextCustomer test email', noBcc: true, content: 'This is a test email from your GetMyNextCustomer workspace. It was sent through the Zoho Mail API from ' + sender + '. It is not part of any outreach campaign.\n\nIf you can read this and see it in your Zoho Sent folder, sending works.' });
+    await audit(env, 'test_email_sent', 'to ' + to.split('@')[1], user.email);
+    return json({ ok: true, to, messageId: r.messageId });
+  }
+  if (path === '/api/logs' && method === 'GET') return json({ logs: await logs(env, url.searchParams.get('level') === 'error') });
+  if (path === '/api/followups' && method === 'GET') return json(await out.followupsOverview(env));
+  if (path === '/api/conversations' && method === 'GET') return json({ conversations: await conversations(env) });
+  if (path === '/api/mail/unmatched' && method === 'GET') return json({ events: (await env.DB.prepare("SELECT * FROM mail_events WHERE prospect_id=0 AND folder='inbox' ORDER BY occurred_at DESC LIMIT 40").all<any>()).results });
+  n = id(/^\/api\/messages\/(\d+)\/resolve$/);
+  if (n && method === 'POST') { await out.resolveUncertain(env, n, str(body.outcome, 10)); return json({ ok: true }); }
+  n = id(/^\/api\/prospects\/(\d+)\/reply$/);
+  if (n && method === 'POST') return json(await out.createReplyDraft(env, n, str(body.subject, 200), str(body.body, 8000)), 201);
 
   // Dashboard
   if (path === '/api/dashboard') return json(await dashboard(env));
@@ -164,7 +201,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === '/api/control/pause' && method === 'POST') { await out.setPaused(env, !!body.paused); return json({ ok: true }); }
   if (path === '/api/control/approve-campaign' && method === 'POST') { await out.approveCampaign(env, str(body.confirm, 60)); return json({ ok: true }); }
   if (path === '/api/control/disable-sending' && method === 'POST') { await out.disableSending(env); return json({ ok: true }); }
-  if (path === '/api/control/run-now' && method === 'POST') return json({ ok: true, report: await runScheduled(env) });
+  if (path === '/api/control/run-now' && method === 'POST') return json({ ok: true, report: await runScheduled(env, 'manual') });
 
   // Discovery and prospects
   if (path === '/api/discovery/run' && method === 'POST') return json(await runDiscovery(env, { maxQueries: body.max_queries ? bounded(body.max_queries, 1, 20, 12) : undefined }));
@@ -176,7 +213,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if (path === '/api/prospects' && method === 'GET') return json(await listProspects(env, url));
   if (path === '/api/prospects' && method === 'POST') return json(await addProspect(env, body), 201);
-  let n = id(/^\/api\/prospects\/(\d+)\/research$/);
+  n = id(/^\/api\/prospects\/(\d+)\/research$/);
   if (n && method === 'POST') return json(await enrichProspect(env, n));
   n = id(/^\/api\/prospects\/(\d+)\/draft$/);
   if (n && method === 'POST') return json(await out.createDraft(env, n, (['initial', 'followup1', 'followup2'].includes(body.step) ? body.step : 'initial')), 201);
@@ -411,3 +448,65 @@ async function recordSale(env: Env, id: number, d: Record<string, any>) {
   return { ok: true };
 }
 export { invalidateSettings, DEFAULT_PROFILE };
+
+
+async function logs(env: Env, errorsOnly: boolean) {
+  const out: { at: number; level: string; source: string; text: string }[] = [];
+  for (const r of (await env.DB.prepare('SELECT at, actor, event, detail FROM audit_log ORDER BY id DESC LIMIT 150').all<any>()).results) {
+    const level = /fail|block|uncertain|suppress|disabled|paused/i.test(r.event) ? 'warn' : 'info';
+    out.push({ at: r.at, level: /failed|uncertain|blocked/.test(r.event) ? 'error' : level, source: r.actor, text: `${r.event}${r.detail ? ': ' + r.detail : ''}` });
+  }
+  for (const r of (await env.DB.prepare("SELECT id, status, error, updated_at FROM messages WHERE error<>'' AND status IN ('blocked','failed','uncertain') ORDER BY updated_at DESC LIMIT 50").all<any>()).results)
+    out.push({ at: r.updated_at, level: 'error', source: 'message ' + r.id, text: `${r.status}: ${r.error}` });
+  const se = await getState(env, 'last_error');
+  if (se && se.v) out.push({ at: se.at, level: 'error', source: 'mailbox sync', text: se.v });
+  out.sort((a, b) => b.at - a.at);
+  return (errorsOnly ? out.filter((x) => x.level === 'error') : out).slice(0, 150);
+}
+
+async function conversations(env: Env) {
+  const rows = (await env.DB.prepare(
+    `SELECT p.id, p.company, p.contact_email, p.status,
+       (SELECT max(occurred_at) FROM mail_events e WHERE e.prospect_id=p.id) last_event,
+       (SELECT max(sent_at) FROM messages m WHERE m.prospect_id=p.id AND m.status='sent') last_sent,
+       (SELECT count(*) FROM mail_events e WHERE e.prospect_id=p.id AND e.folder='inbox') inbound,
+       (SELECT classification FROM mail_events e WHERE e.prospect_id=p.id AND e.folder='inbox' ORDER BY occurred_at DESC LIMIT 1) last_class,
+       (SELECT snippet FROM mail_events e WHERE e.prospect_id=p.id AND e.folder='inbox' ORDER BY occurred_at DESC LIMIT 1) last_snippet
+     FROM prospects p
+     WHERE EXISTS (SELECT 1 FROM messages m WHERE m.prospect_id=p.id AND m.status='sent') OR EXISTS (SELECT 1 FROM mail_events e WHERE e.prospect_id=p.id)
+     LIMIT 300`,
+  ).all<any>()).results;
+  return rows.map((r) => ({ ...r, last_activity: Math.max(r.last_event ?? 0, r.last_sent ?? 0) })).sort((a, b) => b.last_activity - a.last_activity);
+}
+
+async function integrationStatus(env: Env) {
+  const c = await out.control(env);
+  const mask = (e: string) => (e ? e.replace(/^(.).*(@.*)$/, '$1•••$2') : '');
+  const test = async (k: string) => { const r = await getState(env, k); if (!r) return null; try { return { ...JSON.parse(r.v), at: r.at }; } catch { return null; } };
+  const day = await (await import('./tavily.ts')).today(env);
+  const month = day.slice(0, 7);
+  const monthUsed = (await env.DB.prepare('SELECT COALESCE(SUM(credits),0) n FROM search_usage WHERE day LIKE ?').bind(month + '%').first<any>())!.n;
+  const [inbox, sent, unmatched] = await Promise.all([
+    env.DB.prepare("SELECT count(*) n, max(occurred_at) t FROM mail_events WHERE folder='inbox'").first<any>(),
+    env.DB.prepare("SELECT count(*) n, max(occurred_at) t FROM mail_events WHERE folder='sent'").first<any>(),
+    env.DB.prepare("SELECT count(*) n FROM mail_events WHERE folder='inbox' AND prospect_id=0").first<any>(),
+  ]);
+  const sync = await syncStatus(env);
+  const ai = await aiConfig(env);
+  const lastRun = await getState(env, 'scheduler_last_run');
+  const counts = Object.fromEntries((await env.DB.prepare('SELECT status, count(*) n FROM messages GROUP BY status').all<any>()).results.map((r) => [r.status, r.n]));
+  const sender = await getSetting(env, 'sender_address'), bcc = await getSetting(env, 'bcc_address');
+  return {
+    zoho: {
+      clientConfigured: !!(await getSetting(env, 'zoho_client_id')) && !!(await getSetting(env, 'zoho_client_secret')),
+      authorized: !!(await getSetting(env, 'zoho_refresh_token')), accountIdKnown: !!(await getSetting(env, 'zoho_account_id')),
+      accountsUrl: await getSetting(env, 'zoho_accounts_url'), mailUrl: await getSetting(env, 'zoho_mail_url'), sender, bccMasked: mask(bcc), bccSet: !!bcc,
+      lastTest: await test('last_test_zoho'),
+    },
+    mail: { inbox: { count: inbox.n, lastAt: inbox.t ?? 0 }, sent: { count: sent.n, lastAt: sent.t ?? 0 }, unmatchedInbox: unmatched.n, lastOkAt: sync.lastOkAt, lastError: sync.lastError, lastErrorAt: sync.lastErrorAt },
+    tavily: { configured: !!(await getSetting(env, 'tavily_api_key')), usedToday: await creditsUsedToday(env), dailyLimit: await dailyLimit(env), hardCap: Number(env.TAVILY_DAILY_HARD_CAP ?? 20), monthUsed, month, perRunBudget: Number(await getSetting(env, 'discovery_credit_budget')), searchDepth: 'basic', lastTest: await test('last_test_tavily') },
+    ai: { provider: ai.provider, model: ai.model, keySet: !!ai.key, configured: aiReady(ai), baseUrl: ai.baseUrl, lastTest: await test('last_test_ai') },
+    scheduler: { cron: 'Every 10 minutes', lastRun: lastRun ? { ...JSON.parse(lastRun.v), recordedAt: lastRun.at } : null },
+    outreach: { mode: c.mode, paused: c.paused, sendEnabled: c.sendEnabled, campaignApproved: c.campaignApproved, initialLimit: c.initialLimit, pilotMax: c.pilotMax, followupLimit: c.followupLimit, gapDays: c.gapDays, maxFollowups: c.maxFollowups, window: c.window, tz: c.tz, messageCounts: counts },
+  };
+}

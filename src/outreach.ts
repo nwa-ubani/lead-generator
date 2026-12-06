@@ -40,7 +40,8 @@ export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
   const why: string[] = [];
   const to = normEmail(m.to_email);
   if (!validEmail(to)) why.push('Recipient address is not valid');
-  if (['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate'].includes(p.status)) why.push('Prospect status is ' + p.status);
+  const dead = m.kind === 'reply' ? ['declined', 'bounced', 'unsubscribed', 'rejected', 'duplicate'] : ['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate', 'in_conversation', 'quote_sent'];
+  if (dead.includes(p.status)) why.push('Prospect status is ' + p.status);
   const sup = await env.DB.prepare('SELECT reason FROM suppressions WHERE value IN (?,?)').bind(to, '@' + emailDomain(to)).first<{ reason: string }>();
   // A person who replied may still receive a human-approved reply; every automated message stays blocked.
   if (sup && !(m.kind === 'reply' && sup.reason === 'replied')) why.push('Contact is suppressed (' + sup.reason + ')');
@@ -100,10 +101,10 @@ export async function sentToday(env: Env, tz: string) {
   const day = localDate(tz);
   const rows = (await env.DB.prepare("SELECT kind, sent_at, status FROM messages WHERE status IN ('sent','sending','uncertain') AND sent_at>? ").bind(now() - 3 * 86400).all<any>()).results;
   const c = { initial: 0, followup: 0 };
-  for (const r of rows) if (localDate(tz, new Date(r.sent_at * 1000)) === day) c[r.kind === 'initial' ? 'initial' : 'followup']++;
+  for (const r of rows) if (r.kind !== 'reply' && localDate(tz, new Date(r.sent_at * 1000)) === day) c[r.kind === 'initial' ? 'initial' : 'followup']++;
   // Messages claimed for sending but without a sent_at yet also count.
   const pend = await env.DB.prepare("SELECT kind, count(*) n FROM messages WHERE status IN ('sending','uncertain') AND sent_at=0 AND updated_at>? GROUP BY kind").bind(now() - 86400).all<any>();
-  for (const r of pend.results) c[r.kind === 'initial' ? 'initial' : 'followup'] += r.n;
+  for (const r of pend.results) if (r.kind !== 'reply') c[r.kind === 'initial' ? 'initial' : 'followup'] += r.n;
   return c;
 }
 
@@ -133,12 +134,12 @@ export async function approve(env: Env, ids: number[], opts: { confirmSensitive?
         newInitial++;
       }
       const tz = p.timezone || c.tz;
-      let slot = nextSlot(tz, new Date(Date.now() + 60_000), c.window);
+      let slot = m.kind === 'reply' ? new Date(Date.now() + 5_000) : nextSlot(tz, new Date(Date.now() + 60_000), c.window);
       // Spread initial emails across days so no more than the daily limit land on one local day.
       if (m.kind === 'initial') slot = await daySlot(env, tz, slot, c);
       await env.DB.prepare("UPDATE messages SET status='scheduled', approved_at=?, approved_by=?, scheduled_at=?, error='', updated_at=? WHERE id=? AND status='pending_approval'")
         .bind(now(), opts.actor ?? 'owner', Math.floor(slot.getTime() / 1000), now(), id).run();
-      await env.DB.prepare("UPDATE prospects SET status=CASE WHEN status IN ('drafted','qualified') THEN 'scheduled' ELSE status END, updated_at=? WHERE id=?").bind(now(), p.id).run();
+      if (m.kind !== 'reply') await env.DB.prepare("UPDATE prospects SET status=CASE WHEN status IN ('drafted','qualified') THEN 'scheduled' ELSE status END, updated_at=? WHERE id=?").bind(now(), p.id).run();
       await audit(env, opts.auto ? 'auto_approved' : 'approved', `message ${id}`, opts.actor ?? 'owner');
       results.push({ id, ok: true, scheduled_at: Math.floor(slot.getTime() / 1000) });
     } catch (e: any) { results.push({ id, ok: false, error: e.message }); }
@@ -282,7 +283,7 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
   };
   const tz = p.timezone || c.tz;
   const ignoreWindow = env.ALLOW_INSECURE_PROVIDER_URLS === '1' && env.TEST_IGNORE_SEND_WINDOW === '1';
-  if (!ignoreWindow && !inWindow(tz, new Date(), c.window)) {
+  if (m.kind !== 'reply' && !ignoreWindow && !inWindow(tz, new Date(), c.window)) {
     const next = nextSlot(tz, new Date(), c.window);
     await env.DB.prepare('UPDATE messages SET scheduled_at=?, updated_at=? WHERE id=?').bind(Math.floor(next.getTime() / 1000), now(), id).run();
     return 'outside recipient business hours; rescheduled';
@@ -314,6 +315,10 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
 
   let replyTo = '';
   let subject = m.subject;
+  if (m.kind === 'reply') {
+    replyTo = m.reply_to_zoho_id || '';
+    if (replyTo && !/^re:/i.test(subject)) subject = 'Re: ' + subject;
+  }
   if (m.kind === 'followup') {
     const parent = await env.DB.prepare('SELECT zoho_message_id, subject FROM messages WHERE id=?').bind(m.parent_message_id).first<any>();
     if (parent?.zoho_message_id) { replyTo = parent.zoho_message_id; subject = parent.subject.startsWith('Re:') ? parent.subject : 'Re: ' + parent.subject; }
@@ -323,7 +328,9 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
     await env.DB.batch([
       env.DB.prepare("UPDATE messages SET status='sent', sent_at=?, zoho_message_id=?, zoho_thread_id=?, threaded=?, subject=?, error='', updated_at=? WHERE id=?")
         .bind(now(), r.messageId, r.threadId, replyTo ? 1 : 0, subject, now(), id),
-      env.DB.prepare("UPDATE prospects SET status='contacted', updated_at=? WHERE id=?").bind(now(), p.id),
+      m.kind === 'reply'
+        ? env.DB.prepare("UPDATE prospects SET status=CASE WHEN status='replied' THEN 'in_conversation' ELSE status END, updated_at=? WHERE id=?").bind(now(), p.id)
+        : env.DB.prepare("UPDATE prospects SET status='contacted', updated_at=? WHERE id=?").bind(now(), p.id),
     ]);
     await audit(env, 'sent', `message ${id} to ${m.to_email.split('@')[1]}`);
     return 'sent';
@@ -341,3 +348,65 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
   }
 }
 export { blockedSets };
+
+
+/** A human-written (or assistant-drafted) reply to something a prospect sent. Always needs your explicit approval. */
+export async function createReplyDraft(env: Env, prospectId: number, subject: string, body: string) {
+  const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(prospectId).first<any>();
+  if (!p) throw new HttpError(404, 'Prospect not found');
+  if (!p.contact_email) throw new HttpError(400, 'This prospect has no contact email.');
+  if (['declined', 'bounced', 'unsubscribed'].includes(p.status)) throw new HttpError(409, 'This contact is ' + p.status + '. No message may be sent.');
+  const text = body.trim().slice(0, 8000), subj = subject.replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  if (!text || !subj) throw new HttpError(400, 'Subject and message are required.');
+  if (/\[[^\]]{2,}\]/.test(text)) throw new HttpError(400, 'The message still contains [bracketed placeholders]. Fill them in first.');
+  const inbound = await env.DB.prepare("SELECT zoho_message_id FROM mail_events WHERE folder='inbox' AND prospect_id=? ORDER BY occurred_at DESC LIMIT 1").bind(prospectId).first<{ zoho_message_id: string }>();
+  const reasons = ['reply to a customer: your approval is required', ...sensitiveReasons(text)];
+  const r = await env.DB.prepare(
+    `INSERT INTO messages(prospect_id,kind,sequence_no,to_email,subject,body,status,drafted_by,requires_human,human_reason,reply_to_zoho_id,created_at,updated_at)
+     VALUES(?,'reply',0,?,?,?,'pending_approval','human',1,?,?,?,?)`,
+  ).bind(prospectId, normEmail(p.contact_email), subj, text, reasons.join('; '), inbound?.zoho_message_id ?? '', now(), now()).run();
+  await audit(env, 'reply_drafted', `prospect ${prospectId}`, 'owner');
+  return { id: r.meta.last_row_id as number, threaded: !!inbound };
+}
+
+/** You checked Zoho yourself after an ambiguous send. Nothing is ever retried automatically. */
+export async function resolveUncertain(env: Env, id: number, outcome: string) {
+  const m = await env.DB.prepare('SELECT * FROM messages WHERE id=?').bind(id).first<any>();
+  if (!m || m.status !== 'uncertain') throw new HttpError(409, 'Only messages with an uncertain send outcome can be resolved.');
+  if (outcome === 'sent') {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE messages SET status='sent', sent_at=?, error='Confirmed sent by owner', updated_at=? WHERE id=?").bind(now(), now(), id),
+      m.kind === 'reply' ? env.DB.prepare('SELECT 1') : env.DB.prepare("UPDATE prospects SET status='contacted', updated_at=? WHERE id=?").bind(now(), m.prospect_id),
+    ]);
+  } else if (outcome === 'not_sent') {
+    await env.DB.prepare("UPDATE messages SET status='failed', error='Owner confirmed it was not sent. Create a new draft to try again.', updated_at=? WHERE id=?").bind(now(), id).run();
+  } else throw new HttpError(400, 'Outcome must be sent or not_sent');
+  await audit(env, 'uncertain_resolved', `message ${id}: ${outcome}`, 'owner');
+}
+
+/** Contacted prospects with their next follow-up date and anything that would block it. */
+export async function followupsOverview(env: Env) {
+  const c = await control(env);
+  const rows = (await env.DB.prepare(
+    `SELECT p.id, p.company, p.contact_email, p.status, p.timezone,
+            max(CASE WHEN m.status='sent' THEN m.sent_at END) last_sent,
+            sum(CASE WHEN m.kind='followup' AND m.status='sent' THEN 1 ELSE 0 END) sent_fu,
+            sum(CASE WHEN m.kind='followup' AND m.status IN ('pending_approval','scheduled') THEN 1 ELSE 0 END) open_fu
+     FROM prospects p JOIN messages m ON m.prospect_id=p.id
+     WHERE m.kind IN ('initial','followup') AND p.status IN ('contacted','replied','in_conversation','declined','unsubscribed','bounced')
+     GROUP BY p.id ORDER BY last_sent DESC LIMIT 200`,
+  ).all<any>()).results;
+  return {
+    gapDays: c.gapDays, maxFollowups: c.maxFollowups,
+    items: rows.map((r) => {
+      const next = r.last_sent ? r.last_sent + c.gapDays * 86400 : 0;
+      let state = 'waiting';
+      if (['replied', 'in_conversation'].includes(r.status)) state = 'stopped: they replied';
+      else if (['declined', 'unsubscribed', 'bounced'].includes(r.status)) state = 'stopped: ' + r.status;
+      else if (r.sent_fu >= c.maxFollowups) state = 'sequence complete';
+      else if (r.open_fu > 0) state = 'follow-up drafted or scheduled';
+      else if (next <= now()) state = 'due: ready to draft';
+      return { ...r, next_due: next, state };
+    }),
+  };
+}

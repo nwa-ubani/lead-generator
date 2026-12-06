@@ -479,6 +479,81 @@ async function suite() {
   await test('Job endpoint runs the scheduler with the shared secret', async () => {
     const r = await req('POST', '/api/jobs/run', {}, { cookie: null, headers: { 'X-Job-Secret': env.JOB_SECRET } }); assert.equal(r.status, 200); assert.equal(r.json.ok, true);
   });
+  // ---------- K. Integrations, Outreach and Conversations (backend) ----------
+  console.log('\nK. Integrations, Outreach and Conversations');
+  await test('Integration status reports Zoho, mailbox sync, Tavily usage, AI and scheduler state', async () => {
+    await ok('POST', '/api/integrations/zoho/test'); await tick();
+    const s = await ok('GET', '/api/integrations/status');
+    assert.equal(s.zoho.authorized, true); assert.equal(s.zoho.clientConfigured, true); assert.equal(s.zoho.lastTest.ok, true); assert.match(s.zoho.bccMasked, /^f•••@example\.org$/);
+    assert.ok(s.mail.inbox.count > 0 && s.mail.sent.count > 0 && s.mail.lastOkAt > 0);
+    assert.equal(s.tavily.dailyLimit, 20); assert.ok(s.tavily.usedToday <= 20 && s.tavily.monthUsed >= s.tavily.usedToday); assert.equal(s.tavily.searchDepth, 'basic');
+    assert.ok(s.scheduler.lastRun && s.scheduler.lastRun.at > 0 && s.scheduler.lastRun.source === 'manual'); assert.equal(s.outreach.pilotMax, 5);
+    assert.equal(JSON.stringify(s).includes('client-secret-xyz'), false);
+  });
+  await test('Test email goes only to your own addresses, bypasses outreach, is not stored as a message, and never uses BCC', async () => {
+    await ok('POST', '/api/control/disable-sending', {}); const before = zohoState.sendCalls.length; const msgs = sql('SELECT count(*) n FROM messages')[0].n;
+    assert.equal((await req('POST', '/api/integrations/zoho/send-test', { to: 'someone.else@example.com' })).status, 400);
+    assert.equal(zohoState.sendCalls.length, before, 'refused recipient must not reach Zoho');
+    const r = await ok('POST', '/api/integrations/zoho/send-test', { to: 'bcc' }); assert.equal(r.to, 'faith.personal@example.org');
+    const c = zohoState.sendCalls.at(-1); assert.equal(zohoState.sendCalls.length, before + 1); assert.equal(c.toAddress, 'faith.personal@example.org'); assert.equal(c.fromAddress, 'hello@grownownow.com'); assert.equal(c.bccAddress, undefined); assert.match(c.subject, /test email/i);
+    assert.equal(sql('SELECT count(*) n FROM messages')[0].n, msgs); await ok('POST', '/api/integrations/zoho/send-test', { to: 'owner' });
+  });
+  await test('Model picker lists the models the saved AI key can use', async () => {
+    await settings({ ai_provider: 'openai', ai_base_url: `http://127.0.0.1:${AP}/v1`, ai_model: 'test-model', ai_api_key: 'ai-key-test-1234' });
+    const r = await ok('GET', '/api/integrations/ai/models'); assert.deepEqual(r.models, ['test-model', 'test-model-large']);
+    await settings({ ai_provider: 'none' }); assert.equal((await req('GET', '/api/integrations/ai/models')).status, 400);
+  });
+  await test('Activity log and error log are served; errors-only returns only errors and includes sync failures', async () => {
+    const all = (await ok('GET', '/api/logs')).logs; const errs = (await ok('GET', '/api/logs?level=error')).logs;
+    assert.ok(all.length > 10); assert.ok(errs.length >= 1 && errs.every((x: any) => x.level === 'error')); assert.ok(errs.some((x: any) => /sync|blocked|failed|uncertain/i.test(x.text)));
+  });
+  await test('Follow-up overview shows stopped, due and complete states with next-eligible dates', async () => {
+    const r = await ok('GET', '/api/followups'); assert.equal(r.maxFollowups, 2); assert.ok(r.items.length > 3);
+    assert.ok(r.items.some((i: any) => /stopped/.test(i.state))); assert.ok(r.items.every((i: any) => i.next_due > 0));
+  });
+  await test('Conversations list and thread include sent mail and incoming replies', async () => {
+    await ctl(ZP, 'inbound', { from: 'random@stranger.example', subject: 'Hello there', summary: 'Unrelated mail' }); await sync();
+    const list = (await ok('GET', '/api/conversations')).conversations; const p = list.find((c: any) => /aynest/.test(c.company)); assert.ok(p && p.inbound >= 1 && p.last_activity > 0);
+    const t = await ok('GET', `/api/prospects/${p.id}`); assert.ok(t.messages.some((m: any) => m.status === 'sent')); assert.ok(t.events.some((e: any) => e.folder === 'inbox'));
+    assert.ok((await ok('GET', '/api/mail/unmatched')).events.some((e: any) => e.from_addr === 'random@stranger.example'));
+  });
+  await test('Replies: placeholders refused, approval is mandatory, threaded send, not counted as outreach, never to opted-out contacts', async () => {
+    const p = await byCompany('aynest');
+    assert.equal((await req('POST', `/api/prospects/${p.id}/reply`, { subject: 'Re: x', body: 'Our price is [PRICE].' })).status, 400);
+    const d = await ok('POST', `/api/prospects/${p.id}/reply`, { subject: 'Lifecycle project', body: 'Thanks for your question. Happy to outline scope and timing on a short call this week.' }); assert.equal(d.threaded, true);
+    const msg = (await ok('GET', '/api/messages?status=pending_approval')).messages.find((m: any) => m.id === d.id); assert.equal(msg.kind, 'reply'); assert.equal(msg.requires_human, 1);
+    const a1 = await ok('POST', '/api/messages/approve', { ids: [d.id] }); assert.equal(a1.results[0].ok, false, 'needs explicit confirmation');
+    assert.equal((await ok('POST', '/api/messages/approve', { ids: [d.id], confirm_sensitive: true })).results[0].ok, true);
+    await ok('POST', '/api/control/approve-campaign', { confirm: 'APPROVE FIRST CAMPAIGN' }); const calls = zohoState.sendCalls.length; const fuBefore = (await ok('GET', '/api/dashboard')).sentToday.followup;
+    sql("UPDATE messages SET status='cancelled' WHERE status='scheduled' AND kind<>'reply'"); makeDue(); await tick(); assert.equal(zohoState.sendCalls.length, calls + 1); const c = zohoState.sendCalls.at(-1);
+    assert.equal(c.action, 'reply'); assert.equal(c.toAddress, 'partnerships@paynest.example'); assert.match(c.subject, /^Re: /); assert.ok(c.replyTo, 'replies to the inbound message id');
+    assert.equal((await ok('GET', '/api/dashboard')).sentToday.followup, fuBefore, 'replies are not follow-ups');
+    const un = (await prospects()).find((x) => /Unsub Inc/.test(x.company)); assert.equal((await req('POST', `/api/prospects/${un.id}/reply`, { subject: 'Re: x', body: 'Hello again' })).status, 409);
+    await ok('POST', '/api/control/disable-sending', {});
+  });
+  await test('Uncertain sends can be resolved by the owner, once', async () => {
+    const u = (await ok('GET', '/api/messages?status=uncertain')).messages[0]; assert.ok(u);
+    assert.equal((await req('POST', `/api/messages/${u.id}/resolve`, { outcome: 'maybe' })).status, 400);
+    await ok('POST', `/api/messages/${u.id}/resolve`, { outcome: 'sent' });
+    assert.equal((await req('POST', `/api/messages/${u.id}/resolve`, { outcome: 'sent' })).status, 409);
+    assert.equal(sql(`SELECT status FROM messages WHERE id=${u.id}`)[0].status, 'sent');
+  });
+  await test('Every frontend file is served, the app page needs sign-in, and script URLs carry a cache-busting version', async () => {
+    for (const f of ['app.js', 'platform.js', 'integrations.js', 'outreach.js', 'conversations.js', 'styles.css', 'login.js']) assert.equal((await req('GET', '/' + f, undefined, { cookie: null })).status, 200, f);
+    const home = await req('GET', '/'); assert.match(home.text, /integrations\.js\?v=[a-f0-9]{10}/); assert.match(home.text, /conversations\.js/);
+    assert.equal((await req('GET', '/', undefined, { cookie: null })).status, 302);
+    const app = (await req('GET', '/app.js')).text; assert.match(app, /'Offer & settings','Integrations','Outreach','Conversations','Autopilot'/);
+  });
+  await test('Authenticated browser: all tabs open, controls work and call the backend (Playwright)', async () => {
+    await ctl(ZP, 'addcode', { code: 'ui-code-1234567890ab' });
+    const out = await new Promise<string>((resolve, reject) => {
+      const ch = spawn('node', ['test/ui/ui.cjs'], { cwd: ROOT, env: { ...process.env, BASE, ZOHO_PORT: String(ZP), AI_PORT: String(AP) } });
+      let o = ''; ch.stdout.on('data', (d) => (o += d)); ch.stderr.on('data', (d) => (o += d));
+      const t = setTimeout(() => { ch.kill(); reject(new Error('UI test timed out\n' + o)); }, 240_000);
+      ch.on('close', (code) => { clearTimeout(t); code === 0 ? resolve(o) : reject(new Error(o.slice(-1800))); });
+    });
+    console.log(out.split('\n').map((l) => '      ' + l).join('\n'));
+  });
   await test('Live sending can be switched off again', async () => {
     await ok('POST', '/api/control/disable-sending', {}); const d = await ok('GET', '/api/dashboard'); assert.equal(d.control.sendEnabled, false); assert.equal(d.control.mode, 'manual');
   });
