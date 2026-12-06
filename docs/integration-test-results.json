@@ -1,0 +1,313 @@
+{
+  "ranAt": "2026-12-06T21:19:49.431Z",
+  "note": "Local Worker + local D1 against MOCK Zoho/Tavily/AI/website servers. Not live provider tests.",
+  "passed": 61,
+  "failed": 0,
+  "results": [
+    {
+      "name": "API requires sign-in",
+      "ok": true,
+      "ms": 13
+    },
+    {
+      "name": "Home page redirects to login when signed out; login page loads",
+      "ok": true,
+      "ms": 21
+    },
+    {
+      "name": "Owner setup needs the secret setup token and a strong password",
+      "ok": true,
+      "ms": 74
+    },
+    {
+      "name": "Wrong password rejected, correct password signs in with HttpOnly SameSite=Strict cookie",
+      "ok": true,
+      "ms": 73
+    },
+    {
+      "name": "Mutations without the app header, or from another origin, are refused (CSRF)",
+      "ok": true,
+      "ms": 13
+    },
+    {
+      "name": "Background job endpoint is protected",
+      "ok": true,
+      "ms": 14
+    },
+    {
+      "name": "Security headers are set",
+      "ok": true,
+      "ms": 5
+    },
+    {
+      "name": "Arbitrary Zoho hosts are refused (token exfiltration guard)",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "Credentials save, are masked in responses and encrypted in the database",
+      "ok": true,
+      "ms": 1778
+    },
+    {
+      "name": "Masked placeholder echoed back does not overwrite a saved secret",
+      "ok": true,
+      "ms": 48
+    },
+    {
+      "name": "Pilot caps cannot be raised from the settings page",
+      "ok": true,
+      "ms": 24
+    },
+    {
+      "name": "Connection test reports missing authorization with an instruction",
+      "ok": true,
+      "ms": 8
+    },
+    {
+      "name": "Bad or expired code gives an actionable message",
+      "ok": true,
+      "ms": 11
+    },
+    {
+      "name": "Authorization code exchange stores a refresh token and finds the mailbox account id",
+      "ok": true,
+      "ms": 1931
+    },
+    {
+      "name": "Used code cannot be replayed",
+      "ok": true,
+      "ms": 44
+    },
+    {
+      "name": "Connection test passes every step",
+      "ok": true,
+      "ms": 25
+    },
+    {
+      "name": "Sender address that is not on the mailbox is reported and blocks sending",
+      "ok": true,
+      "ms": 44
+    },
+    {
+      "name": "Expired access token is refreshed automatically",
+      "ok": true,
+      "ms": 5241
+    },
+    {
+      "name": "Wrong Tavily key gives a clear error and does not consume a credit",
+      "ok": true,
+      "ms": 56
+    },
+    {
+      "name": "Discovery uses basic searches only, excludes Upwork, and respects the credit budget",
+      "ok": true,
+      "ms": 49
+    },
+    {
+      "name": "Results are filtered: upwork, unpaid, closed, irrelevant are skipped; real needs are kept",
+      "ok": true,
+      "ms": 8
+    },
+    {
+      "name": "Prospects carry source URL, date, evidence, signals, verified facts and labelled assumptions",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "Rerunning discovery does not create duplicates",
+      "ok": true,
+      "ms": 38
+    },
+    {
+      "name": "Research finds the official public email, ignores noreply, and records where it was found",
+      "ok": true,
+      "ms": 30
+    },
+    {
+      "name": "Listing on a job board: business website is identified through one search credit, then public email read",
+      "ok": true,
+      "ms": 58
+    },
+    {
+      "name": "robots.txt is respected: no contact is scraped from a site that disallows it",
+      "ok": true,
+      "ms": 33
+    },
+    {
+      "name": "Leads are ranked by score",
+      "ok": true,
+      "ms": 7
+    },
+    {
+      "name": "Daily credit cap holds at 20 and Tavily is never called beyond it",
+      "ok": true,
+      "ms": 133
+    },
+    {
+      "name": "Draft without AI is clearly labelled rule-based, uses only source facts, and waits for approval",
+      "ok": true,
+      "ms": 20
+    },
+    {
+      "name": "Duplicate draft for the same step is refused; prospects without a verified contact cannot be drafted",
+      "ok": true,
+      "ms": 24
+    },
+    {
+      "name": "Live sending is OFF by default: approved messages are scheduled inside recipient business hours but nothing is sent",
+      "ok": true,
+      "ms": 1802
+    },
+    {
+      "name": "Autopilot cannot be enabled before the first campaign is approved; campaign approval needs the exact phrase",
+      "ok": true,
+      "ms": 15
+    },
+    {
+      "name": "After approving the first campaign, one email is sent from the official address with BCC, once only",
+      "ok": true,
+      "ms": 102
+    },
+    {
+      "name": "Sent folder is synchronised and visible in the app",
+      "ok": true,
+      "ms": 26
+    },
+    {
+      "name": "Global pause stops sending until resumed",
+      "ok": true,
+      "ms": 1625
+    },
+    {
+      "name": "Ambiguous send outcome is marked uncertain and is never retried automatically",
+      "ok": true,
+      "ms": 1641
+    },
+    {
+      "name": "A definite Zoho rejection is recorded as failed with the reason and is not retried",
+      "ok": true,
+      "ms": 1757
+    },
+    {
+      "name": "Daily limit: never more than 5 initial emails in a day, and approvals are spread across days",
+      "ok": true,
+      "ms": 6987
+    },
+    {
+      "name": "Manual mode refuses to approve several messages at once",
+      "ok": true,
+      "ms": 67
+    },
+    {
+      "name": "Messages with pricing or discounts need explicit confirmation",
+      "ok": true,
+      "ms": 90
+    },
+    {
+      "name": "A reply stops the sequence, suppresses the contact and cancels queued follow-ups",
+      "ok": true,
+      "ms": 3629
+    },
+    {
+      "name": "Unsubscribe suppresses the address and its company domain",
+      "ok": true,
+      "ms": 1951
+    },
+    {
+      "name": "A decline suppresses the contact",
+      "ok": true,
+      "ms": 1835
+    },
+    {
+      "name": "A bounce notice suppresses the failed address",
+      "ok": true,
+      "ms": 2071
+    },
+    {
+      "name": "An out-of-office auto reply does not suppress; it delays follow-ups",
+      "ok": true,
+      "ms": 1857
+    },
+    {
+      "name": "Contact already present in Sent history is not contacted again (duplicate prevention)",
+      "ok": true,
+      "ms": 55
+    },
+    {
+      "name": "Manual suppression cancels queued mail and blocks future drafts",
+      "ok": true,
+      "ms": 42
+    },
+    {
+      "name": "Follow-up is blocked (fail closed) when the mailbox cannot be synchronised",
+      "ok": true,
+      "ms": 5347
+    },
+    {
+      "name": "After a successful sync the follow-up goes out inside the original thread",
+      "ok": true,
+      "ms": 5414
+    },
+    {
+      "name": "A reply that arrives just before a scheduled follow-up cancels it",
+      "ok": true,
+      "ms": 5047
+    },
+    {
+      "name": "AI drafts use the configured provider, wrap web content as untrusted, and flag unsupported promises",
+      "ok": true,
+      "ms": 82
+    },
+    {
+      "name": "Assistant drafts replies, never discloses prices, and stops for opt-outs",
+      "ok": true,
+      "ms": 14
+    },
+    {
+      "name": "Rule-based fallback is labelled when no AI is configured",
+      "ok": true,
+      "ms": 31
+    },
+    {
+      "name": "Bounded autopilot auto-approves only strong, template-based, non-sensitive drafts and stays under the daily limit",
+      "ok": true,
+      "ms": 8744
+    },
+    {
+      "name": "Quote, cleared payment and won are tracked; overpayment is refused",
+      "ok": true,
+      "ms": 73
+    },
+    {
+      "name": "Buyer marketplace: publish, find, propose, private inbox, reply, close",
+      "ok": true,
+      "ms": 108
+    },
+    {
+      "name": "Workspace (offer, opportunities, ledger) persists in the cloud database with conflict protection",
+      "ok": true,
+      "ms": 42
+    },
+    {
+      "name": "V2 discovery endpoint still works for marketplace requests",
+      "ok": true,
+      "ms": 12
+    },
+    {
+      "name": "Job endpoint runs the scheduler with the shared secret",
+      "ok": true,
+      "ms": 24
+    },
+    {
+      "name": "Live sending can be switched off again",
+      "ok": true,
+      "ms": 28
+    },
+    {
+      "name": "No credential appears in any API response or in the audit log",
+      "ok": true,
+      "ms": 1709
+    }
+  ]
+}

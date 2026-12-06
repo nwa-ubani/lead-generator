@@ -1,0 +1,4 @@
+# Local development secrets. Copy to .dev.vars (git-ignored). Never commit real values.
+MASTER_KEY=generate-with-openssl-rand-base64-32
+SETUP_TOKEN=any-long-random-string
+JOB_SECRET=another-long-random-string

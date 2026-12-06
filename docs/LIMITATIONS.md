@@ -1,0 +1,34 @@
+# Outstanding limitations
+
+Read this before the first live campaign.
+
+## Not yet verified live
+1. **No deployment URL yet.** I had no Cloudflare credentials in my environment, so I could not deploy. The Worker builds
+   (`wrangler deploy --dry-run` passes) and runs locally. You deploy with `./scripts/deploy.sh`.
+2. **Zoho, Tavily and AI were tested only against mocks.** Points most likely to need a small fix once you test live:
+   * Zoho list responses: field names (`fromAddress`, `summary`, `receivedTime`, `threadId`) are parsed tolerantly but
+     were not observed from a real mailbox.
+   * Zoho reply action (`action: "reply"` on the message id) is used for threaded follow-ups. If Zoho rejects it for your
+     account, the follow-up is recorded as failed (not retried). Tell me and I will switch to a new message with `Re:`.
+   * The Zoho message `summary` is short. Reply and bounce classification reads that summary, not the full body.
+   * Tavily `published_date` appears only for news-type results. General results often have no date; those show
+     "date unverified" and score lower on timing.
+3. **Message ids**: duplicate prevention relies on Zoho's Sent list. Only the latest 50 messages in each folder are read per sync.
+
+## Behaviour you should know
+* **Discovery quality depends on Tavily snippets.** Listings on job boards give no company contact; the app spends one
+  credit to find the business website, then reads its public pages. Many businesses publish no email: those stay
+  "needs contact" and are never guessed.
+* **Rule-based decision-maker detection is weak.** Contacts are usually role mailboxes (hello@, partnerships@). Authority scores reflect that.
+* **Availability is an estimate** unless a deadline or closed notice is in the text. The app says which.
+* **Reply classification is keyword based.** Ambiguous replies are treated as a reply (sequence stops), which is the safe direction. Out-of-office replies delay follow-ups by a week.
+* **Sending window defaults to 09:00 to 16:00, Monday to Friday, in the recipient's zone.** Zones are inferred from country; if unknown the owner's zone (Africa/Lagos) is used. Public holidays are not considered.
+* **Autopilot is deliberately narrow:** first emails and follow-ups drafted from the rule-based templates, score 60 or more, no pricing or sensitive wording, within the daily limits. AI drafts and every reply to a customer always wait for you.
+* **Compliance is yours.** B2B cold email is regulated differently in Nigeria (NDPA), the UK (PECR/GDPR), the EU and the US (CAN-SPAM, which requires a postal address). The signature field is where you add it. The app only contacts addresses published by the business itself, includes an opt-out line and honours opt-outs, but it does not give legal advice.
+* **Free plan limits:** Workers allow about 50 outbound requests and 50 database queries per invocation. The app keeps each job small (discovery, research and sync run separately; research handles 3 to 4 prospects per run). Heavy use may need the paid Workers plan, which I did not enable.
+* **Password hashing** uses PBKDF2 with 100,000 iterations, the maximum Workers allows. Use a long passphrase.
+* **Single owner.** There is one login, no teams or roles.
+* **Payments are manual.** Quotes and cleared payments are recorded by you; nothing is inferred from email and no payment provider is connected.
+* **V2 workspace sync** stores your offer and opportunities as one JSON document with version checking. Two browsers editing at once will get a "reload" prompt rather than a silent overwrite.
+* **Marketplace** keeps the V2 model (public requests, private keys) with IP rate limits. It has no moderation tools.
+* Vercel Pro was **not confirmed**, so Vercel support was not built.

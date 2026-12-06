@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in | GetMyNextCustomer</title><link rel="stylesheet" href="/styles.css"></head>
+<body><header><div><strong>GetMyNextCustomer.</strong><small>by GrowNowNow</small></div></header>
+<main style="max-width:460px"><section class="panel"><h2 id="title">Sign in</h2><p class="muted" id="hint">Private workspace. Only the owner can sign in.</p>
+<form id="f"><div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required></div>
+<div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" minlength="12" required></div>
+<div class="field" id="tokenField" hidden><label for="token">Setup token (from your server secrets)</label><input id="token" name="setup_token" type="password" autocomplete="off"></div>
+<button class="primary" type="submit" id="go">Sign in</button> <button class="secondary" type="button" id="toggle">First time? Create owner account</button></form>
+<p class="statusline" id="msg" role="status"></p></section></main><script src="/login.js"></script></body></html>
