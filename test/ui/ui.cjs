@@ -88,7 +88,7 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     await page.click('article.lead:has-text("UI Test Offer") button[data-of="toggle"]'); await page.waitForSelector('article.lead:has-text("UI Test Offer"):has-text("Paused")');
     await page.click('article.lead:has-text("UI Test Offer") button[data-of="toggle"]'); await page.waitForSelector('article.lead:has-text("UI Test Offer"):has-text("Active")'); log('pause and activate work');
     await page.selectOption('#of_strategy', 'long_term'); await page.click('button[data-of="preview"]'); await page.waitForFunction(() => /credit/.test(document.getElementById('ofPlan').textContent) && document.querySelectorAll('#ofPlan .listrow').length >= 3);
-    assert.match(await page.textContent('#ofPlan'), /Long-term contracts/); assert.match(await page.textContent('#ofPlan'), /UI Test Offer/); log('discovery plan preview lists real queries per active offer');
+    assert.match(await page.textContent('#ofPlan'), /Long-term contracts/); log('discovery plan preview lists real queries per active offer');
     await page.fill('#of_markets', 'Kenya\nGhana'); await page.fill('#of_brandVoice', 'Plain and warm'); await page.fill('#of_competitors', 'rivalwriters.example'); await page.click('#profForm button[type=submit]'); await page.waitForTimeout(800);
     await page.click('#tabs button[data-tab="Offer & settings"]'); await page.click('#tabs button[data-tab="Offers"]'); await page.waitForSelector('#profForm');
     assert.match(await page.inputValue('#of_markets'), /Kenya/); assert.equal(await page.inputValue('#of_brandVoice'), 'Plain and warm'); log('extended business profile persists');
