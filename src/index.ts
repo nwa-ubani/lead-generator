@@ -70,6 +70,8 @@ async function runScheduledInner(env: Env) {
     const last = await env.DB.prepare('SELECT max(started_at) t FROM discovery_runs').first<any>();
     if (now() - (last?.t ?? 0) > 20 * 3600) await runDiscovery(env);
   }
+  // One-time, non-destructive re-check of records saved before the qualification rules existed.
+  if ((await getSetting(env, 'requalified_v1')) !== '1') { try { await requalifyAll(env); await setSetting(env, 'requalified_v1', '1'); } catch { /* next tick */ } }
   try { await runResearchQueue(env, 2); } catch { /* next tick */ }
   return t;
 }

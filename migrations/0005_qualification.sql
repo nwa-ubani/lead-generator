@@ -53,3 +53,7 @@ CREATE TABLE raw_results (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX raw_results_decision ON raw_results(decision, created_at DESC);
+
+-- Records that already moved past discovery keep their place; rejected ones keep their note as the reason.
+UPDATE prospects SET queue='rejected', reject_reason=review_note, reject_stage='earlier' WHERE status IN ('rejected','duplicate');
+UPDATE prospects SET queue='contactable', research_state='skipped' WHERE status NOT IN ('discovered','needs_contact','qualified','rejected','duplicate');
