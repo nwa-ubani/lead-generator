@@ -13,6 +13,10 @@ import { type Offer, type Strategy, matchOffers, matchOffer, parseMoney, budgetF
 import { type Mode, MODES, MODE_LIST, isMode, planModes, extractProblem, extractPartnership, extractTrigger, seasonalTerms, offersForTrigger, analyzeSite, offerForGaps, scoreInferred, INFERRED_CAP, isMediaHost, type Gap } from './modes-core.ts';
 import { getState } from './sync.ts';
 import { robotsAllows } from './discovery-core.ts';
+import { assess } from './assess.ts';
+import { statusFor } from './qualify-core.ts';
+import { qualifyCtx, assessRow, applyAssessment } from './qualify.ts';
+import { CLASS_LABEL, isThirdPartyHost, sameOpportunity, OPPORTUNITY_CLASSES, normName } from './classify.ts';
 
 export { getProfile };
 
@@ -42,6 +46,7 @@ export async function blockedSets(env: Env) {
 export interface DiscoveryReport {
   queries: string[]; creditsUsed: number; creditsToday: number; creditLimit: number;
   resultsSeen: number; created: number; merged: number; upgraded: number; skipped: Record<string, number>; stoppedEarly?: string; error?: { code: string; message: string; fix: string };
+  rejected: number; classes: Record<string, number>; researchCandidates: number; researchReserve: number;
   strategy: string; modes: { mode: string; label: string; track: string; credits: number; created: number }[];
   offers: { id: number; name: string; credits: number; prioritized: boolean; queries: string[]; created: number }[];
 }
@@ -60,12 +65,12 @@ export async function selectedModes(env: Env, given?: string[]): Promise<Mode[]>
   return [...new Set((Array.isArray(raw) ? raw : []).filter(isMode))] as Mode[];
 }
 
-const competitorDomains = (list: string[]) => list.map((c) => c.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')).filter((c) => c.includes('.'));
+export const competitorDomains = (list: string[]) => list.map((c) => c.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')).filter((c) => c.includes('.'));
 
 interface Row {
   company: string; domain: string; url: string; title: string; date: string; evidence: string; signals: any[]; facts: any[]; assumptions: any[];
   avail: string; country: string; tz: string; segment: string; score: any; priority: number; offerId: number; matches: any[];
-  mode: Mode; track: string; intent: number; inferred: number; modeData: any; channels: string[]; status: string;
+  mode: Mode; track: string; intent: number; inferred: number; modeData: any; channels: string[]; status: string; A: ReturnType<typeof assess>; dupSrcs: string[];
 }
 
 const matchSummary = (ms: { offerId: number; name: string; score: number; reasons: string[] }[]) => ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }));
@@ -108,7 +113,11 @@ async function recentQueries(env: Env) {
 async function budgetFor(env: Env, opts: DiscoveryOptions) {
   const limit = await dailyLimit(env); const used = await creditsUsedToday(env);
   const setting = bounded(await getSetting(env, 'discovery_credit_budget'), 0, 20, 12);
-  return { limit, used, budget: Math.max(0, Math.min(opts.maxQueries ?? setting, setting, limit - used)) };
+  const reserve = bounded(await getSetting(env, 'research_reserve'), 0, 20, 8); // kept back for researching promising candidates
+  const ru = await env.DB.prepare('SELECT research_credits r FROM search_usage WHERE day=?').bind(await tavilyToday(env)).first<{ r: number }>();
+  const discoveryUsed = Math.max(0, used - (ru?.r ?? 0));
+  const discoveryLeft = Math.max(0, Math.min(limit - reserve, limit) - discoveryUsed);
+  return { limit, used, reserve, budget: Math.max(0, Math.min(opts.maxQueries ?? setting, setting, limit - used, discoveryLeft)) };
 }
 
 export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promise<DiscoveryReport> {
@@ -120,8 +129,8 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
   const strategy = await currentStrategy(env, opts.strategy);
   if (opts.strategy) await setSetting(env, 'discovery_strategy', strategy);
   const modes = (await selectedModes(env, opts.modes)).filter((m) => MODES[m].tavily);
-  const { limit, used: used0, budget } = await budgetFor(env, opts);
-  const report: DiscoveryReport = { queries: [], creditsUsed: 0, creditsToday: used0, creditLimit: limit, resultsSeen: 0, created: 0, merged: 0, upgraded: 0, skipped: {}, strategy, modes: [], offers: [] };
+  const { limit, used: used0, budget, reserve } = await budgetFor(env, opts);
+  const report: DiscoveryReport = { queries: [], creditsUsed: 0, creditsToday: used0, creditLimit: limit, resultsSeen: 0, created: 0, merged: 0, upgraded: 0, skipped: {}, rejected: 0, classes: {}, researchCandidates: 0, researchReserve: reserve, strategy, modes: [], offers: [] };
   const skip = (why: string) => { report.skipped[why] = (report.skipped[why] ?? 0) + 1; };
   const stop = (code: string, message: string, fix: string) => { report.stoppedEarly = message; report.error = { code, message, fix }; return report; };
   if (!modes.length) {
@@ -129,7 +138,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     throw new HttpError(400, 'No discovery mode is selected. Tick at least one mode, for example Explicit buying intent.', { code: 'no_modes' });
   }
   if (!(await getSetting(env, 'tavily_api_key'))) throw new HttpError(400, 'No Tavily API key is saved, so web searches cannot run. Open Integrations > Tavily, paste your key, Save and Test connection. (Opportunity recovery works without it.)', { code: 'no_tavily_key' });
-  if (budget <= 0) return stop(used0 >= limit ? 'credit_limit' : 'budget_zero', used0 >= limit ? `Today's search limit is used up (${used0} of ${limit} credits). Nothing was searched.` : 'The credits-per-run setting is 0. Nothing was searched.', used0 >= limit ? 'Wait for the daily reset or run Opportunity recovery, which uses no credits.' : 'Set Credits per discovery run above 0 in Integrations > Tavily.');
+  if (budget <= 0) return stop(used0 >= limit ? 'credit_limit' : 'budget_zero', used0 >= limit ? `Today's search limit is used up (${used0} of ${limit} credits). Nothing was searched.` : used0 + reserve >= limit ? `The rest of today's credits (${limit - used0}) are reserved for researching candidates you already have. Nothing was searched.` : 'The credits-per-run setting is 0. Nothing was searched.', used0 >= limit ? 'Wait for the daily reset or run Opportunity recovery, which uses no credits.' : 'Set Credits per discovery run above 0 in Integrations > Tavily.');
   if (useOffers && !offers.length) return stop('no_active_offers', opts.offerIds?.length ? 'None of the selected offers is active.' : 'No active offers. Every offer is paused, so there is nothing to search for.', 'Activate an offer in the Offers tab.');
   if (!useOffers && modes.some((m) => m !== 'explicit')) throw new HttpError(400, 'Problem, opportunity, partnership and trigger discovery need offers. Create or load offers in the Offers tab first.', { code: 'offers_required' });
 
@@ -166,7 +175,12 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     }
   }
 
-  const existing = (await env.DB.prepare('SELECT id, source_url, domain, offer_match, track, status, company, facts, intent_signals, score FROM prospects').all<any>()).results;
+  const existing = (await env.DB.prepare('SELECT id, source_url, domain, offer_match, track, status, company, facts, intent_signals, score, fingerprint, source_title, dup_sources FROM prospects').all<any>()).results;
+  const qctx = await qualifyCtx(env);
+  const rawRows: { url: string; host: string; title: string; snippet: string; query: string; mode: string; cls: string; decision: string; reason: string; stage: string }[] = [];
+  const byIdentity = new Map<string, { id: number; title: string; srcs: string[] }[]>();
+  for (const x of existing) { const k = String(x.fingerprint || '').split('|')[0]; if (k && !['rejected', 'duplicate'].includes(x.status)) byIdentity.set(k, [...(byIdentity.get(k) ?? []), { id: x.id, title: x.source_title, srcs: [] }]); }
+  const dupAdds = new Map<number, string[]>();
   const known = new Set(existing.map((r) => r.source_url));
   const byDomain = new Map<string, any>(existing.filter((r) => r.domain).map((r) => [r.domain, r]));
   const byCompany = new Map<string, any>(existing.filter((r) => r.company).map((r) => [String(r.company).toLowerCase(), r]));
@@ -190,11 +204,25 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     const why = exclusionReason(text, r.url, profile);
     if (why) { skip(why.startsWith('Excluded source') ? 'excluded source (e.g. Upwork)' : 'unpaid/excluded wording'); continue; }
     if (blocked.domains.has(host) || blocked.contactedDomains.has(host)) { skip('suppressed or already contacted domain'); continue; }
+    const A = assess({ url: r.url, title: r.title, text: plain(r.content), published: r.published, mode: r.mode, track: MODES[r.mode].track }, qctx);
+    report.classes[A.cls.cls] = (report.classes[A.cls.cls] ?? 0) + 1;
+    const raw = (decision: string, reason: string, stage: string) => rawRows.push({ url: r.url, host, title: r.title.slice(0, 300), snippet: r.content.slice(0, 600), query: r.query, mode: r.mode, cls: A.cls.cls, decision, reason: reason.slice(0, 300), stage });
+    if (!OPPORTUNITY_CLASSES.has(A.cls.cls)) {
+      if (A.cls.cls === 'irrelevant' && useOffers && !A.matches.length) { const anyEx = offers.some((o) => matchOffer(text, o, inferSegment(text)).excluded); raw('rejected', anyEx ? 'Excluded by an offer negative keyword or exclusion' : A.cls.reasons[0], 'classification'); report.rejected++; skip(anyEx ? 'excluded by offer negative keywords or exclusions' : 'not relevant to any active offer'); continue; }
+      raw(A.cls.cls === 'irrelevant' ? 'rejected' : 'source', `${CLASS_LABEL[A.cls.cls]}: ${A.cls.reasons[0] ?? ''}`, 'classification'); report.rejected++; skip(CLASS_LABEL[A.cls.cls].toLowerCase() + ' (kept as a source, not a prospect)'); continue; }
+    if (A.decision.queue === 'rejected') { raw('rejected', A.decision.reasons[0], A.decision.stage); report.rejected++; skip('not eligible: ' + A.decision.reasons[0].replace(/\(.*$/, '').slice(0, 60)); continue; }
     const segment = inferSegment(text);
     const mode = r.mode;
-    const agg = isAggregator(host) || isMediaHost(host);
+    const agg = isAggregator(host) || isMediaHost(host) || isThirdPartyHost(host);
+    // The same job or request listed on several sites is one opportunity.
+    let pendingFp: { id: number; title: string; srcs: string[] } | null = null;
+    if (A.fingerprint) {
+      const idk = A.identity.key; const same = [...(byIdentity.get(idk) ?? [])].find((c) => sameOpportunity({ key: idk, title: c.title }, { key: idk, title: r.title }));
+      if (same) { raw('merged', same.id ? `Same opportunity as prospect #${same.id}` : 'Same opportunity as another result in this run', 'identity'); if (same.id) dupAdds.set(same.id, [...(dupAdds.get(same.id) ?? []), r.url]); else same.srcs.push(r.url); report.merged++; skip('same opportunity listed on another site (merged)'); continue; }
+      pendingFp = { id: 0, title: r.title, srcs: [] }; byIdentity.set(idk, [...(byIdentity.get(idk) ?? []), pendingFp]);
+    }
     const date = extractDate(text, r.url, r.published, today);
-    const av = availability(text, date, today);
+    const av = { value: (A.availability.status === 'open' ? 'open' : A.availability.status === 'closed' ? 'closed' : 'unknown') as 'open' | 'closed' | 'unknown', basis: A.availability.basis };
     const country = inferCountry(text, host);
     const bud = findBudget(text); const money = bud.amount ? parseMoney(bud.amount) : null;
     let signals = extractSignals(text) as { type: string; quote: string }[];
@@ -235,7 +263,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       if (offer) assumptions.push({ claim: `Best matching offer: ${(offer as Offer).name}`, basis: `Match ${matches[0].score}/100 from ${matches[0].reasons.slice(0, 3).join(', ') || 'terms in the source'}` });
       if (offer && ['below_min', 'below_start', 'currency_differs'].includes(bf.fit)) assumptions.push({ claim: 'Budget check: ' + bf.fit.replace('_', ' '), basis: bf.note });
       priority = priorityScore(sc.total, signals.map((s) => s.type), !!bud.amount, offer, strategy, text, av.value);
-      company = companyFromTitle(r.title, host, agg) || (agg ? 'Unknown business' : host);
+      company = A.identity.name || companyFromTitle(r.title, host, agg) || (agg ? 'Unknown business' : host);
     } else if (mode === 'problem') {
       const ph = extractProblem(text);
       if (!ph) { skip('no business problem described'); continue; }
@@ -291,8 +319,9 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       }
     }
     const row: Row = { company: company.slice(0, 160), domain, url: r.url, title: r.title.slice(0, 300), date: date.date, evidence: text.slice(0, 1500), signals, facts, assumptions, avail: av.value, country, tz: timezoneFor(country, tzOwner), segment,
-      score: { total: scoreTotal, breakdown }, priority, offerId: (offer as Offer | null)?.id ?? 0, matches: matchSummary(matches), mode, track, intent, inferred, modeData, channels, status };
+      score: { total: scoreTotal, breakdown }, priority, offerId: (offer as Offer | null)?.id ?? 0, matches: matchSummary(matches), mode, track, intent, inferred, modeData, channels, status, A, dupSrcs: pendingFp?.srcs ?? [] };
     void inferredBreakdown;
+    raw('prospect', A.decision.next, 'research');
     rows.push(row); if (domain) pendingDomain.set(domain, row);
   }
 
@@ -302,14 +331,32 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).bind(x.company, x.domain, x.url, x.title, x.date, x.evidence, JSON.stringify(x.signals), JSON.stringify(x.facts), JSON.stringify(x.assumptions), x.avail, x.country, x.tz, x.segment,
     x.score.total, JSON.stringify(x.score.breakdown), x.status, 'tavily', now(), now(), x.offerId, JSON.stringify(x.matches), x.priority, x.mode, x.track, x.intent, x.inferred, JSON.stringify(x.modeData), JSON.stringify(x.channels)));
+  for (const x of rows) {
+    const a = x.A; const d = a.decision;
+    stmts.push(env.DB.prepare(`UPDATE prospects SET result_class=?, class_reason=?, queue=?, eligibility=?, identity_name=?, identity_confidence=?, identity_basis=?, fingerprint=?, employment=?, geo_status=?, geo_detail=?,
+      contact_route=?, contact_detail=?, dim_relevance=?, dim_intent=?, dim_commercial=?, dim_confidence=?, next_action=?, research_state='pending', dup_sources=? WHERE source_url=?`)
+      .bind(a.cls.cls, a.cls.reasons.join('; ').slice(0, 300), d.queue, d.eligible, a.identity.name, a.identity.confidence, a.identity.basis, a.fingerprint, a.employment.type, a.geo.status, (a.geo.evidence || a.geo.regions.join(',')).slice(0, 120),
+        a.route.route, a.route.detail.slice(0, 300), d.dims.relevance, d.dims.intent, d.dims.commercial, d.dims.confidence, d.next.slice(0, 300), JSON.stringify(x.dupSrcs.slice(0, 10)), x.url));
+    report.researchCandidates++;
+  }
+  for (const [pid, srcs] of dupAdds) { const ex = existing.find((e) => e.id === pid); const prev = (() => { try { return JSON.parse(ex?.dup_sources || '[]'); } catch { return []; } })(); stmts.push(env.DB.prepare('UPDATE prospects SET dup_sources=?, updated_at=? WHERE id=?').bind(JSON.stringify([...new Set([...prev, ...srcs])].slice(0, 10)), now(), pid)); }
   for (const [pid, ms] of mergeUpdates) stmts.push(env.DB.prepare('UPDATE prospects SET offer_match=?, updated_at=? WHERE id=?').bind(JSON.stringify(ms.slice(0, 6)), now(), pid));
   stmts.push(...upgrades);
   for (let i = 0; i < stmts.length; i += 25) await env.DB.batch(stmts.slice(i, i + 25));
   report.created = rows.length;
   for (const x of rows) { const o = report.offers.find((q) => q.id === x.offerId); if (o) o.created++; const m = report.modes.find((q) => q.mode === x.mode); if (m) m.created++; }
   report.creditsToday = await creditsUsedToday(env);
-  await env.DB.prepare('INSERT INTO discovery_runs(started_at,queries,credits_used,results_seen,new_prospects,notes,offer_ids,strategy,modes) VALUES(?,?,?,?,?,?,?,?,?)')
-    .bind(now(), JSON.stringify(report.queries), report.creditsUsed, report.resultsSeen, report.created, JSON.stringify(report.skipped), JSON.stringify(report.offers.map((o) => o.id)), strategy, JSON.stringify(report.modes.map((m) => m.mode))).run();
+  const runIns = await env.DB.prepare('INSERT INTO discovery_runs(started_at,queries,credits_used,results_seen,new_prospects,notes,offer_ids,strategy,modes,classes,rejected) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(now(), JSON.stringify(report.queries), report.creditsUsed, report.resultsSeen, report.created, JSON.stringify(report.skipped), JSON.stringify(report.offers.map((o) => o.id)), strategy, JSON.stringify(report.modes.map((m) => m.mode)), JSON.stringify(report.classes), report.rejected).run();
+  const runId = Number(runIns.meta.last_row_id ?? 0);
+  const rawStmts: D1PreparedStatement[] = [];
+  for (let i = 0; i < rawRows.length; i += 8) {
+    const part = rawRows.slice(i, i + 8);
+    rawStmts.push(env.DB.prepare(`INSERT OR IGNORE INTO raw_results(run_id,url,host,title,snippet,query,mode,result_class,decision,reason,stage,created_at) VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`.replace(/\s+/g, ' '))
+      .bind(...part.flatMap((x) => [runId, x.url, x.host, x.title, x.snippet, x.query, x.mode, x.cls, x.decision, x.reason, x.stage, now()])));
+  }
+  rawStmts.push(env.DB.prepare("UPDATE raw_results SET prospect_id=COALESCE((SELECT id FROM prospects WHERE source_url=raw_results.url),0) WHERE run_id=? AND decision='prospect'").bind(runId));
+  for (let i = 0; i < rawStmts.length; i += 25) await env.DB.batch(rawStmts.slice(i, i + 25));
   await audit(env, 'discovery_run', `${report.creditsUsed} credits, ${report.created} new prospects, ${report.merged} merged, modes ${report.modes.map((m) => m.mode).join('+')}, goal ${strategy}`);
   return report;
 }
@@ -336,12 +383,13 @@ export async function enrichProspect(env: Env, id: number) {
   const robotsCache = new Map<string, string>();
   const robotsFor = async (host: string) => { if (!robotsCache.has(host)) robotsCache.set(host, await loadRobots(env, host)); return robotsCache.get(host)!; };
 
-  if (!domain && p.discovery_mode !== 'problem' && p.company && !/^(Unknown business|Unidentified)/.test(p.company)) {
+  const nameForSite = (p.identity_name && p.identity_confidence !== 'none' ? p.identity_name : p.company) as string;
+  if (!domain && p.discovery_mode !== 'problem' && nameForSite && !/^(Unknown business|Unidentified)/.test(nameForSite)) {
     try {
-      const res = await tavilySearch(env, { query: `"${p.company}" official website contact`, maxResults: 5, excludeDomains: [...profile.excludeDomains] });
+      const res = await tavilySearch(env, { query: `"${nameForSite}" official website contact`, maxResults: 5, excludeDomains: [...profile.excludeDomains], purpose: 'research' });
       researchCredits++;
-      const name = p.company.toLowerCase().split(/\s+/)[0];
-      const hit = res.find((r) => { const h = domainOf(r.url); return h && !isAggregator(h) && !isMediaHost(h) && (h.includes(name.replace(/[^a-z0-9]/g, '')) || r.title.toLowerCase().includes(p.company.toLowerCase())); });
+      const name = nameForSite.toLowerCase().split(/\s+/)[0];
+      const hit = res.find((r) => { const h = domainOf(r.url); return h && !isAggregator(h) && !isMediaHost(h) && (h.includes(name.replace(/[^a-z0-9]/g, '')) || r.title.toLowerCase().includes(nameForSite.toLowerCase())); });
       if (hit) {
         domain = domainOf(hit.url);
         assumptions.push({ claim: `Official website is ${domain}`, basis: 'Top search result matched the company name; confirm before sending' });
@@ -396,7 +444,7 @@ export async function enrichProspect(env: Env, id: number) {
   }
 
   // Is the source page still live?
-  let avail = p.availability as string;
+  let avail = p.availability as string; let liveText = '';
   if (!/^zoho-mail:/.test(p.source_url)) {
     const srcHost = domainOf(p.source_url);
     const srcRobots = await robotsFor(srcHost);
@@ -406,7 +454,7 @@ export async function enrichProspect(env: Env, id: number) {
     if (live) {
       if (live.status === 404 || live.status === 410) { avail = 'closed'; facts.push({ claim: `Source page returned HTTP ${live.status} on ${new Date().toISOString().slice(0, 10)}`, source: p.source_url }); }
       else if (live.ok) {
-        const t = plain(live.text);
+        const t = plain(live.text); liveText = t.slice(0, 2500);
         const av = availability(t, { date: p.published_at, basis: 'text' }, new Date());
         if (av.value === 'closed') { avail = 'closed'; facts.push({ claim: 'Source page now states the opportunity is closed', source: p.source_url }); }
         else { facts.push({ claim: `Source page still loads (HTTP ${live.status}) on ${new Date().toISOString().slice(0, 10)}`, source: p.source_url }); if (avail === 'unknown' && p.published_at) avail = 'likely_open'; }
@@ -472,7 +520,23 @@ export async function enrichProspect(env: Env, id: number) {
        timezone=?, score=?, score_breakdown=?, status=?, review_note=?, updated_at=?, offer_id=?, offer_match=?, priority_score=?, mode_data=?, intent_score=?, inferred_score=? WHERE id=?`,
   ).bind(domain, email, contactSource, JSON.stringify(channels), JSON.stringify(facts.slice(-16)), JSON.stringify(assumptions.slice(-14)), avail, segment, country,
     timezoneFor(country, p.timezone || 'Africa/Lagos'), scoreTotal, JSON.stringify(breakdown), status, notes.join(' '), now(), offer?.id ?? p.offer_id, JSON.stringify(matchSummary(matches).length ? matchSummary(matches) : JSON.parse(p.offer_match || '[]')), priority, JSON.stringify(modeData), intentScore, inferredScore, id).run();
-  return { id, status, domain, contact_email: email, availability: avail, score: scoreTotal, priority, offer: offer?.name ?? '', notes, researchCredits, track: p.track, gaps: gaps.length };
+
+  // Re-judge with everything research found. Hard eligibility comes first, then queues. Nothing is invented: unknown stays null.
+  const rj = {
+    researchedAt: now(), pageText: liveText,
+    business: { name: p.identity_name || p.company || null, website: domain || null, sells: modeData.site?.description || modeData.site?.title || null, headline: modeData.site?.h1 || null },
+    problem: signals[0]?.quote ?? modeData.problem?.quote ?? modeData.trigger?.title ?? null, relevantOffer: offer ? { name: offer.name, score: rel } : null,
+    decisionMaker: p.contact_name || null, contact: { email: email || null, source: contactSource || null, channels }, budget: bud.amount || null, original: { url: p.source_url, title: p.source_title }, otherListings: safeParse(p.dup_sources, []),
+    creditsUsed: researchCredits, notes,
+  };
+  const fresh = { ...p, domain, contact_email: email, contact_source_url: contactSource, other_channels: JSON.stringify(channels), status, availability: avail, company: p.company, research_state: 'done', research_json: JSON.stringify(rj), email_kind: email ? (p.email_kind || 'published') : '', evidence: p.evidence };
+  const qctx = await qualifyCtx(env);
+  const A = assessRow(fresh, qctx);
+  if (A.identity.name && A.identity.confidence !== 'none') fresh.company = A.identity.name;
+  await applyAssessment(env, fresh, A);
+  await env.DB.prepare("UPDATE prospects SET research_state='done', researched_at=?, research_json=?, email_kind=? WHERE id=?").bind(now(), JSON.stringify(rj), fresh.email_kind, id).run();
+  const finalStatus = ['discovered', 'needs_contact', 'qualified'].includes(status) ? statusFor(A.decision.queue, A.decision.stage) : status;
+  return { id, status: finalStatus, queue: A.decision.queue, company: fresh.company, domain, contact_email: email, availability: avail, score: scoreTotal, priority, offer: offer?.name ?? '', notes, researchCredits, track: p.track, gaps: gaps.length };
 }
 
 /** What a run would search, with no network calls and no credits spent. */
@@ -495,3 +559,5 @@ export async function previewDiscovery(env: Env, opts: DiscoveryOptions = {}) {
     offers: aggregatedPlan(plans),
   };
 }
+
+function safeParse(v: any, d: any) { try { return JSON.parse(v || ''); } catch { return d; } }

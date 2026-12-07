@@ -48,8 +48,10 @@ window.Platform = (() => {
   // ---------- Autopilot tab ----------
   const btn = mkbtn('ap');
   let sub = 'Overview', busy = '';
-  const subs = ['Overview', 'Prospects', 'Recovery', 'Assistant', 'Sales', 'Suppression'];
+  const subs = ['Overview', 'Funnel', 'Prospects', 'Raw results', 'Recovery', 'Assistant', 'Sales', 'Suppression'];
   let pf = 'all'; // prospect filter
+  let rawF = '';
+  const QUEUE_Q = { research: '?queue=research', qualified: '?queue=qualified', contactable: '?queue=contactable', outreach_ready: '?queue=outreach_ready', rejected: '?queue=rejected' };
 
   async function autopilot() {
     q('view').innerHTML = `<section class="panel"><h2>Autopilot</h2><p class="muted">Loading…</p></section>`;
@@ -95,13 +97,34 @@ window.Platform = (() => {
              <div class="field"><label for="campConfirm">Type APPROVE FIRST CAMPAIGN to enable live sending</label><input id="campConfirm" autocomplete="off"></div>${btn('Approve first campaign', 'approveCampaign', '', 'primary')}`}</section>`;
       refreshReadiness();
     } else if (sub === 'Prospects') {
-      const q2 = { all: '', explicit: '?track=explicit', partnership: '?mode=partnership', inferred: '?track=inferred', recovery: '?track=recovery' }[pf] || '';
+      const q2 = QUEUE_Q[pf] || { all: '', explicit: '?track=explicit', partnership: '?mode=partnership', inferred: '?track=inferred', recovery: '?track=recovery' }[pf] || '';
       const r = await call('/api/prospects' + q2);
-      const FILTERS = [['all', 'All'], ['explicit', 'Explicit buying intent'], ['partnership', 'Partnerships'], ['inferred', 'Inferred needs'], ['recovery', 'Recovered conversations']];
+      const FILTERS = [['all', 'All'], ['research', 'Research queue'], ['qualified', 'Qualified'], ['contactable', 'Contactable'], ['outreach_ready', 'Outreach ready'], ['rejected', 'Rejected'], ['explicit', 'Explicit buying intent'], ['partnership', 'Partnerships'], ['inferred', 'Inferred needs'], ['recovery', 'Recovered conversations']];
       body.innerHTML = `<section class="panel"><div class="sectionhead"><h2>Prospects</h2>${btn('+ Add manually', 'addProspect')}</div>
+        <div class="actions" style="margin:0 0 10px">${btn('Re-check all with the new rules', 'requalify', '', 'secondary')}${btn('Research next candidates', 'researchRun', '', 'secondary')}${pf === 'rejected' ? btn('Restore selected', 'bulkRestore') : btn('Reject selected', 'bulkReject')}</div><div id="qOut"></div>
         <div class="actions" style="margin:0 0 10px">${FILTERS.map(([v, l]) => btn(l, 'pfilter', v, v === pf ? 'primary' : 'secondary')).join('')}</div>
-        <p class="muted">${{ all: 'Explicit buying intent is listed first, then inferred needs. Scores mean different things: an explicit score measures a real request; an inferred score measures how strong the evidence of a need is. Open the dossier for the full picture.', explicit: 'Real requests: someone asked for a product, service, freelancer, agency or quote.', partnership: 'Agencies and providers looking for contractors, subcontractors or extra capacity.', inferred: 'Needs the app inferred from public problems, website gaps and company events. These people have NOT asked to buy. Outreach is always approved by you, one at a time.', recovery: 'Conversations from your own mailbox worth reviving.' }[pf]}</p>
+        <p class="muted">${{ research: 'Promising results where the buying business, contact route or eligibility is not confirmed yet. Not ready for outreach.', qualified: 'Eligible and researched, but there is no published business email. Use the recommended channel instead.', contactable: 'Eligible, researched, and a published business email exists.', outreach_ready: 'Strongest evidence and a published email. You still approve every message.', rejected: 'Not eligible or not a buyer. Each has a reason, and the original evidence is kept. You can restore any of them.', all: 'Explicit buying intent is listed first, then inferred needs. Scores mean different things: an explicit score measures a real request; an inferred score measures how strong the evidence of a need is. Open the dossier for the full picture.', explicit: 'Real requests: someone asked for a product, service, freelancer, agency or quote.', partnership: 'Agencies and providers looking for contractors, subcontractors or extra capacity.', inferred: 'Needs the app inferred from public problems, website gaps and company events. These people have NOT asked to buy. Outreach is always approved by you, one at a time.', recovery: 'Conversations from your own mailbox worth reviving.' }[pf]}</p>
         ${r.prospects.map(prospectCard).join('') || '<div class="empty">Nothing here yet. Run discovery from the Overview section.</div>'}</section>`;
+    } else if (sub === 'Funnel') {
+      const f = await call('/api/qualification/funnel'); const st = await call('/api/settings');
+      const max = Math.max(1, ...f.stages.map((x) => x.n));
+      body.innerHTML = `<section class="panel"><h2>From search result to sale</h2><p class="muted">Fewer, better opportunities. Every search result is logged, and each stage below shows how many survived.</p>
+        ${f.stages.map((x) => `<div class="listrow"><b>${E(x.label)}</b> <span class="pill">${x.n}</span><div class="scorebar"><i style="width:${Math.round((x.n / max) * 100)}%"></i></div><small>${E(x.note)}</small></div>`).join('')}</section>
+        <section class="panel" style="margin-top:16px"><h2>Search credits</h2><div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+          ${[['Used today', `${f.credits.used} / ${f.credits.limit}`], ['Remaining today', f.credits.remaining], ['Discovery used', `${f.credits.discoveryUsed} of ${f.credits.discoveryCap}`], ['Research used', f.credits.researchUsed], ['Kept for research', f.credits.reserve]].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${E(v)}</b></div>`).join('')}</div>
+          <p class="muted">Discovery and research share one daily allowance. Part of it is held back so promising candidates can be researched.</p>
+          <form id="qSet" class="two"><div class="field"><label>Credits held back for research</label><input name="research_reserve" type="number" min="0" max="20" value="${E(st.research_reserve)}"></div><div class="field"><label>Minimum deal value in USD (0 = none)</label><input name="min_deal_value_usd" type="number" min="0" value="${E(st.min_deal_value_usd)}"></div><div><button class="primary" type="submit">Save</button></div></form></section>
+        <section class="panel" style="margin-top:16px"><h2>Discovery efficiency</h2><div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+          ${[['Credits used (all time)', f.efficiency.creditsAllTime], ['Raw results', f.efficiency.rawResults], ['Actionable prospects', f.efficiency.actionable], ['Credits per actionable', f.efficiency.creditsPerActionable ?? 'n/a'], ['Keep rate', f.efficiency.keepRate + '%']].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${E(v)}</b></div>`).join('')}</div></section>
+        <section class="panel" style="margin-top:16px"><h2>Why results were rejected</h2>
+          <h4>Search results kept out of your pipeline</h4>${f.rejectedByClass.map((r) => `<div class="listrow">${E(r.label)} <span class="pill">${r.n}</span></div>`).join('') || '<p class="muted">None yet.</p>'}
+          <h4>Prospects rejected after checking</h4>${f.rejectedByReason.map((r) => `<div class="listrow">${E(r.reason)} <small>(${E(r.stage)})</small> <span class="pill">${r.n}</span></div>`).join('') || '<p class="muted">None yet.</p>'}</section>`;
+      q('qSet').onsubmit = async (e) => { e.preventDefault(); try { await call('/api/settings', 'PUT', Object.fromEntries(new FormData(e.target))); notify('Saved'); autopilot(); } catch (er) { notify(er.message); } };
+    } else if (sub === 'Raw results') {
+      const r = await call('/api/qualification/raw' + (rawF ? '?decision=' + rawF : ''));
+      body.innerHTML = `<section class="panel"><h2>Raw search results</h2><p class="muted">Everything the searches returned, including what was not turned into a prospect, with the reason. Articles and directories may still serve as research sources.</p>
+        <div class="actions">${[['', 'All'], ['prospect', 'Became prospects'], ['merged', 'Merged duplicates'], ['source', 'Kept as sources'], ['rejected', 'Rejected']].map(([v, l]) => btn(l, 'rawf', v, v === rawF ? 'primary' : 'secondary')).join('')}</div>
+        ${r.results.map((x) => `<div class="listrow"><b>${E(x.title || x.url)}</b> ${pill(x.decision, x.decision === 'rejected')} ${pill(x.result_class.replace(/_/g, ' '))}<br><small>${E(x.host)} · ${E(x.reason)}</small><br><a href="${E(x.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a></div>`).join('') || '<div class="empty">No results logged yet. Run discovery.</div>'}</section>`;
     } else if (sub === 'Recovery') {
       const r = await call('/api/recovery');
       body.innerHTML = `<section class="panel"><div class="sectionhead"><h2>Recover opportunities</h2>${btn('Scan Zoho history', 'recoveryScan', '', 'primary')}</div>
@@ -195,10 +218,15 @@ window.Platform = (() => {
     const dis = ['replied', 'declined', 'bounced', 'unsubscribed', 'duplicate', 'rejected', 'won', 'lost'].includes(p.status);
     const trackLabel = p.track === 'inferred' ? `Inferred need ${p.inferred_score}/100` : p.track === 'recovery' ? `Recovered ${p.score}/100` : `Explicit intent ${p.intent_score}/100`;
     const modeLabel = { explicit: 'Explicit request', problem: 'Problem-based', opportunity: 'Business opportunity', partnership: 'Partnership', trigger: 'Business trigger', recovery: 'Recovered' }[p.discovery_mode] || p.discovery_mode;
-    return `<article class="lead"><div class="sectionhead"><h3>${E(p.company)}</h3><span>${pill(modeLabel, p.track !== 'explicit')} ${pill(p.status, dis)} ${pill(trackLabel, p.track !== 'explicit')}</span></div>
+    return `<article class="lead"><div class="sectionhead"><h3><input type="checkbox" class="sel" data-sel="${p.id}" aria-label="Select ${E(p.company)}"> ${E(p.company)}</h3><span>${pill(modeLabel, p.track !== 'explicit')} ${pill(p.status, dis)} ${pill(trackLabel, p.track !== 'explicit')}</span></div>
       <div class="scorebar"><i style="width:${p.score}%"></i></div>
       <p class="tag">${p.offer_name ? 'Offer: <b>' + E(p.offer_name) + '</b> · ' : ''}${E(p.segment || 'segment unknown')} · ${E(p.country || 'country unknown')} · availability: ${E((p.availability || '').replace('_', ' '))} · dated ${E(p.published_at || 'unknown')}${p.priority_score !== p.score ? ' · priority ' + p.priority_score : ''}</p>
       ${(p.offer_match || []).length > 1 ? `<p class="tag">Also matches: ${p.offer_match.filter((m) => m.name !== p.offer_name).map((m) => E(m.name) + ' (' + m.score + ')').join(', ')}</p>` : ''}
+      ${p.queue ? `<p class="tag"><b>${E(({ rejected: 'Rejected', research: 'Research queue', qualified: 'Qualified', contactable: 'Contactable', outreach_ready: 'Outreach ready' })[p.queue] || p.queue)}</b>${p.result_class ? ' · ' + E(p.result_class.replace(/_/g, ' ')) : ''} · relevance ${p.dim_relevance} · intent ${p.dim_intent} · commercial readiness ${p.dim_commercial} · evidence confidence ${p.dim_confidence}</p>` : ''}
+      ${p.queue === 'rejected' ? `<p class="notice"><b>Why rejected:</b> ${E(p.reject_reason || p.review_note)}</p>` : p.next_action ? `<p class="tag"><b>Next:</b> ${E(p.next_action)}</p>` : ''}
+      ${p.identity_name ? `<p class="tag">Buyer: <b>${E(p.identity_name)}</b> (${E(p.identity_confidence)} confidence: ${E(p.identity_basis)})${p.employment ? ' · ' + E(p.employment.replace('_', ' ')) : ''}${p.geo_status ? ' · location: ' + E(p.geo_status.replace('_', ' ')) + (p.geo_detail ? ' (' + E(p.geo_detail) + ')' : '') : ''}</p>` : ''}
+      ${p.contact_route && p.contact_route !== 'none' ? `<p class="tag">Contact route: <b>${E(({ published_email: 'Published business email', application_form: 'Application form', contact_page: 'Contact page', professional_profile: 'Professional profile', apply_via_source: 'Apply through the listing', guessed_email: 'Guessed email (not verified)' })[p.contact_route] || p.contact_route)}</b>${p.contact_detail && p.contact_route !== 'published_email' ? ' ' + (/^https?:/.test(p.contact_detail) ? `<a href="${E(p.contact_detail)}" target="_blank" rel="noopener noreferrer">open ↗</a>` : E(p.contact_detail)) : ''}</p>` : ''}
+      ${(p.dup_sources || []).length ? `<p class="tag">Also listed on: ${p.dup_sources.map((u) => `<a href="${E(u)}" target="_blank" rel="noopener noreferrer">${E(u.replace(/^https?:\/\/(www\.)?/, '').split('/')[0])} ↗</a>`).join(', ')}</p>` : ''}
       <p>${E((p.evidence || '').slice(0, 260))}</p>
       <p>${/^https?:/.test(p.source_url) ? `<a href="${E(p.source_url)}" target="_blank" rel="noopener noreferrer">Original source ↗</a>` : '<span>Source: ' + E(p.source_url) + '</span>'} ${p.contact_email ? `· contact <b>${E(p.contact_email)}</b> (<a href="${E(p.contact_source_url)}" target="_blank" rel="noopener noreferrer">where found ↗</a>)` : '· no verified contact yet'}</p>
       <details><summary>Verified facts, assumptions and score</summary>
@@ -207,7 +235,7 @@ window.Platform = (() => {
         <p><b>Score</b></p>${Object.entries(b).map(([k, v]) => `<div class="listrow">${E(k)}: ${v.points}/${v.max} <small>${E(v.why)}</small></div>`).join('')}
         ${p.review_note ? `<p class="notice">${E(p.review_note)}</p>` : ''}${p.analysis ? `<p><b>Assistant view</b> (${E(p.analysis.by)}): ${E((p.analysis.problems || []).join('; '))}. Offer: ${E(p.analysis.offer)}</p>` : ''}</details>
       <div id="rec${p.id}"></div>
-      <div class="actions">${btn('Dossier', 'dossier', p.id, 'primary')}${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
+      <div class="actions">${btn('Dossier', 'dossier', p.id, 'primary')}${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email && p.queue !== 'rejected' ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
   }
 
   document.addEventListener('click', async (e) => {
@@ -218,6 +246,10 @@ window.Platform = (() => {
       if (a === 'pause') { await call('/api/control/pause', 'POST', { paused: id === '1' }); return autopilot(); }
       if (a === 'runnow') { notify('Running…'); const r = await call('/api/control/run-now', 'POST', {}); notify(`Sent ${r.report.sent}, blocked ${r.report.blocked}${r.report.syncError ? '. Sync failed: ' + r.report.syncError : ''}`); return autopilot(); }
       if (a === 'pfilter') { pf = id; return autopilot(); }
+      if (a === 'rawf') { rawF = id; return autopilot(); }
+      if (a === 'requalify') { if (!confirm('Re-check every prospect that has not been contacted? Nothing is deleted. Rejected ones keep their evidence and can be restored.')) return; q('qOut').innerHTML = '<p class="muted">Checking…</p>'; const r = await call('/api/qualification/requalify', 'POST', {}); q('qOut').innerHTML = `<div class="listrow"><b>Checked ${r.checked}:</b> ${r.rejected} rejected, ${r.merged} merged duplicates, ${r.research} to research, ${r.qualified} qualified, ${r.contactable + r.outreach_ready} contactable.<br><small>${E(Object.entries(r.byReason).map(([k, v]) => `${k}: ${v}`).join('; '))}</small></div>`; setTimeout(autopilot, 2500); return; }
+      if (a === 'researchRun') { q('qOut').innerHTML = '<p class="muted">Researching the best candidates…</p>'; const r = await call('/api/research/run', 'POST', { max: 3 }); q('qOut').innerHTML = `<div class="listrow">Researched ${r.researched}, used ${r.credits} credit(s), ${r.remaining} still waiting.${r.results.map((x) => `<br><small>#${x.id} ${E(x.company || '')} ${x.error ? E(x.error) : E(x.queue || x.skipped || '')}</small>`).join('')}</div>`; setTimeout(autopilot, 2500); return; }
+      if (a === 'bulkReject' || a === 'bulkRestore') { const ids = [...document.querySelectorAll('.sel:checked')].map((x) => Number(x.dataset.sel)); if (!ids.length) { notify('Tick at least one prospect first.'); return; } const r = await call('/api/qualification/bulk', 'POST', { ids, action: a === 'bulkReject' ? 'reject' : 'restore', reason: 'Rejected by you in bulk' }); notify(`${r.changed} updated`); return autopilot(); }
       if (a === 'dossier') { const box = q('rec' + id); if (box.innerHTML) { box.innerHTML = ''; return; } box.innerHTML = '<p class="muted">Loading…</p>'; box.innerHTML = dossierHtml(await call(`/api/prospects/${id}/dossier`)); return; }
       if (a === 'openConvo') return window.Platform.openConversation(Number(id));
       if (a === 'recoveryScan') {
@@ -234,10 +266,15 @@ window.Platform = (() => {
           const web = modes.filter((m) => m !== 'recovery'); let html = '';
           if (web.length) {
             const r = await call('/api/discovery/run', 'POST', { ...pickValues(), modes: modes });
-            html += `<div class="listrow"><b>Web discovery:</b> used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects, ${r.merged} merged into existing businesses${r.upgraded ? ', ' + r.upgraded + ' upgraded to explicit intent' : ''}.
+            html += `<div class="listrow"><b>Web discovery:</b> used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects, ${r.rejected} results rejected or kept only as sources, ${r.merged} merged into existing businesses${r.upgraded ? ', ' + r.upgraded + ' upgraded to explicit intent' : ''}.
               ${r.error ? `<div class="notice" role="alert"><b>${E(r.error.message)}</b><br>${E(r.error.fix)}</div>` : ''}
               ${r.modes.map((m) => `<br><small><b>${E(m.label)}</b> (${E(m.track)}): ${m.credits} searches, ${m.created} new prospects</small>`).join('')}
               <br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}</small></div>`;
+          }
+          if (web.length) {
+            html += '<div class="listrow" id="autoRes"><small>Researching the most promising candidates…</small></div>'; q('discOut').innerHTML = html;
+            try { let tot = 0, cr = 0, left = 0; for (let i = 0; i < 3; i++) { const rr = await call('/api/research/run', 'POST', { max: 3 }); tot += rr.researched; cr += rr.credits; left = rr.remaining; if (!rr.researched || !rr.remaining) break; } html = html.replace(/<div class="listrow" id="autoRes">.*?<\/div>/, `<div class="listrow"><b>Research:</b> ${tot} candidate(s) researched, ${cr} credit(s) used, ${left} still in the research queue. Nothing was contacted.</div>`); }
+            catch (er) { html = html.replace(/<div class="listrow" id="autoRes">.*?<\/div>/, `<div class="notice">Research paused: ${E(er.message)}</div>`); }
           }
           if (modes.includes('recovery')) {
             try { const r = await call('/api/recovery/run', 'POST', {}); html += `<div class="listrow"><b>Opportunity recovery:</b> ${r.candidates.length} opportunities found in ${r.analysed} messages, ${r.created} new prospects. No credits used.</div>`; }

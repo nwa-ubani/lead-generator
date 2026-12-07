@@ -134,6 +134,12 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     assert.ok(await page.$$eval('article.lead', (els) => els.every((e) => /Recovered \d+\/100/.test(e.textContent)))); log('recovered conversations have their own filter');
     await page.click('button[data-ap="sub"][data-id="Recovery"]'); await page.waitForSelector('button[data-ap="recoveryScan"]'); await page.click('button[data-ap="recoveryScan"]');
     await page.waitForFunction(() => /Scanned \d+ Inbox/.test(document.getElementById('recOut').textContent)); await page.waitForSelector('button[data-ap="recoveryDraft"]'); log('Recovery scan runs from the UI and lists revivable conversations');
+    await page.click('#tabs button[data-tab="Autopilot"]'); await page.click('button[data-ap="sub"][data-id="Funnel"]'); await page.waitForFunction(() => /From search result to sale/.test(document.body.textContent));
+    for (const t of ['Raw search results', 'Rejected', 'Research candidates', 'Contactable prospects', 'Outreach ready', 'Credits per actionable', 'Kept for research']) assert.ok((await page.textContent('#apBody')).includes(t), 'funnel shows ' + t);
+    log('Funnel shows every stage, rejection reasons, credit split and efficiency');
+    await page.click('button[data-ap="sub"][data-id="Raw results"]'); await page.waitForFunction(() => /Everything the searches returned/.test(document.body.textContent)); log('Raw results view loads');
+    await page.click('button[data-ap="sub"][data-id="Prospects"]'); await page.waitForSelector('button[data-ap="pfilter"][data-id="rejected"]'); await page.click('button[data-ap="pfilter"][data-id="rejected"]'); await page.waitForSelector('button[data-ap="bulkRestore"]');
+    assert.ok(await page.$('button[data-ap="requalify"]'), 'requalify button'); log('Prospects offer queue filters, a requalify button and bulk restore for rejected ones');
     await page.click('#tabs button[data-tab="Offers"]'); await page.click('button[data-of="new"]'); await page.waitForSelector('#of_problemPhrases'); log('offer editor has the plain-language problem phrases field');
   }
   await b.close();

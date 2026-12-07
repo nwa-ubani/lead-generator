@@ -15,7 +15,7 @@ export const WRITABLE_KEYS = new Set([
   'sender_address', 'bcc_address',
   'owner_timezone', 'daily_initial_limit', 'daily_followup_limit',
   'followup_gap_days', 'max_followups', 'send_window_start', 'send_window_end',
-  'auto_discovery', 'discovery_credit_budget', 'research_credit_budget', 'business_profile', 'email_signature', 'discovery_strategy', 'discovery_modes',
+  'auto_discovery', 'discovery_credit_budget', 'research_credit_budget', 'research_reserve', 'min_deal_value_usd', 'business_profile', 'email_signature', 'discovery_strategy', 'discovery_modes',
 ]);
 
 const DEFAULTS: Record<string, string> = {
@@ -38,6 +38,8 @@ const DEFAULTS: Record<string, string> = {
   auto_discovery: '0',
   discovery_credit_budget: '12',
   research_credit_budget: '6',
+  research_reserve: '8',
+  min_deal_value_usd: '0',
   ai_provider: 'none',
   ai_base_url: 'https://api.openai.com/v1',
   ai_model: '',

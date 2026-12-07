@@ -47,7 +47,7 @@ const results: { name: string; ok: boolean; ms: number; error?: string }[] = [];
 async function test(name: string, fn: () => Promise<void>) {
   const t = Date.now();
   try { await fn(); results.push({ name, ok: true, ms: Date.now() - t }); console.log('  PASS', name); }
-  catch (e: any) { results.push({ name, ok: false, ms: Date.now() - t, error: e.message }); console.log('  FAIL', name, '\n      ', String(e.message).split('\n')[0]); }
+  catch (e: any) { results.push({ name, ok: false, ms: Date.now() - t, error: e.message }); console.log('  FAIL', name, '\n      ', String(e.message).split('\n').filter((l: string) => !/UI ok/.test(l)).slice(0, 6).join(' | ')); }
 }
 
 async function main() {
@@ -179,7 +179,7 @@ async function suite() {
   await ctl(TP, 'reset');
   await test('Discovery uses basic searches only, excludes Upwork, and respects the credit budget', async () => {
     await settings({ discovery_credit_budget: '3' });
-    const r = await ok('POST', '/api/discovery/run', {});
+    const r = await ok('POST', '/api/discovery/run', {}); if (process.env.DBG) console.log(JSON.stringify(r.skipped), JSON.stringify(r.classes));
     assert.equal(r.creditsUsed, 3); const st = await ctlGet(TP, 'state'); assert.equal(st.calls.length, 3);
     for (const c of st.calls) { assert.equal(c.search_depth, 'basic'); assert.deepEqual(c.exclude_domains, ['upwork.com']); assert.equal(c.include_raw_content, false); assert.equal(c.time_range, 'month'); }
     assert.equal(new Set(st.calls.map((c: any) => c.query)).size, 3, 'queries are distinct');
@@ -222,7 +222,7 @@ async function suite() {
     assert.match(ps[0].company, /aynest/i);
   });
   await test('Daily credit cap holds at 20 and Tavily is never called beyond it', async () => {
-    await settings({ discovery_credit_budget: '20' });
+    await settings({ discovery_credit_budget: '20', research_reserve: '0' });
     for (let i = 0; i < 6; i++) { const r = await req('POST', '/api/discovery/run', {}); if (r.status >= 400) break; }
     const d = await ok('GET', '/api/dashboard'); assert.ok(d.search.used <= 20); assert.equal(d.search.limit, 20);
     const calls = (await ctlGet(TP, 'state')).calls.length;
@@ -585,7 +585,7 @@ async function suite() {
   await test('Discovery plan: every active offer is searched with its own phrases, no credits are spent, markets shape the queries', async () => {
     const used = (await ok('GET', '/api/dashboard')).search.used; const calls0 = (await ctlGet(TP, 'state')).calls.length;
     const r = await plan({}); const offers = await offerList(); assert.equal(r.usingOffers, true); assert.equal(r.offers.length, 6); assert.ok(r.credits <= 12 && r.credits >= 6);
-    for (const po of r.offers) { const o = offers.find((x) => x.id === po.id); assert.ok(po.queries.length >= 1); for (const qy of po.queries) assert.ok(o.searchPhrases.some((s: string) => qy.includes(s)), `"${qy}" is not built from ${o.name} phrases`); }
+    for (const po of r.offers) { const o = offers.find((x) => x.id === po.id); assert.ok(po.queries.length >= 1); for (const qy of po.queries) assert.ok([...o.searchPhrases, ...(o.problemPhrases ?? [])].some((s: string) => qy.includes(s)), `"${qy}" is not built from ${o.name} phrases`); }
     assert.ok(r.offers.flatMap((o: any) => o.queries).some((qy: string) => /Nigeria|United Kingdom/.test(qy)), 'markets appear in queries');
     assert.equal((await ok('GET', '/api/dashboard')).search.used, used); assert.equal((await ctlGet(TP, 'state')).calls.length, calls0, 'preview made no Tavily call');
   });
@@ -609,6 +609,7 @@ async function suite() {
   await test('A real run searches each offer, uses the chosen goal, honours basic depth and competitor exclusion, and stays inside the credit budget', async () => {
     runPlan = await plan({ strategy: 'immediate_cash' }); await ctl(TP, 'reset');
     runReport = await ok('POST', '/api/discovery/run', { strategy: 'immediate_cash' }); const st = await ctlGet(TP, 'state');
+    if (process.env.DBG) console.log('RAW', JSON.stringify(sql("SELECT url, decision, result_class, reason FROM raw_results WHERE decision<>'prospect'")), JSON.stringify(runReport.skipped));
     assert.equal(runReport.creditsUsed, st.calls.length); assert.ok(st.calls.length <= 12 && st.calls.length >= 6); assert.equal(runReport.strategy, 'immediate_cash');
     for (const c of st.calls) { assert.equal(c.search_depth, 'basic'); assert.ok(c.exclude_domains.includes('rivalwriters.example') && c.exclude_domains.includes('upwork.com')); }
     for (const po of runPlan.offers) assert.equal(runReport.offers.find((o: any) => o.id === po.id).credits, po.credits, 'run follows the previewed allocation');
@@ -638,10 +639,11 @@ async function suite() {
     const mailly = ps.find((p) => /mailly/.test(p.source_url)); const bright = ps.find((p) => /brightly/.test(p.source_url)); assert.ok(bright.priority_score > bright.score, 'one-off with stated budget is lifted'); assert.ok(mailly.priority_score >= mailly.score);
   });
   await test('Business found on a job board and directly is researched once: the second is marked duplicate and cannot be drafted', async () => {
-    const ps = await prospects(); const direct = ps.find((p) => /rankly\.example\/jobs\/seo/.test(p.source_url)), board = ps.find((p) => /linkedin\.com\/jobs\/view\/777/.test(p.source_url)); assert.ok(direct && board);
+    const ps = await prospects(); const direct = ps.find((p) => /rankly\.example\/jobs\/seo/.test(p.source_url));
+    assert.ok(direct); assert.ok(!ps.some((p) => /linkedin\.com\/jobs\/view\/777/.test(p.source_url)), 'the job-board copy of the same opportunity is merged, not stored as a second prospect');
+    assert.ok(direct.dup_sources.some((u: string) => /linkedin\.com\/jobs\/view\/777/.test(u)), 'the other listing is kept as supporting evidence');
     assert.equal((await ok('POST', `/api/prospects/${direct.id}/research`, {})).status, 'qualified');
-    const b = await ok('POST', `/api/prospects/${board.id}/research`, {}); assert.equal(b.status, 'duplicate'); assert.match(b.notes.join(' '), /already in the pipeline|already uses this email/);
-    assert.equal((await req('POST', `/api/prospects/${board.id}/draft`, {})).status, 409);
+    const log = sql("SELECT decision FROM raw_results WHERE url LIKE '%jobs/view/777%'"); assert.equal(log[0].decision, 'merged');
   });
   const emailEvidence = 'Pixel Co is looking for an email copywriter to improve email open rates and newsletter performance. Budget $2,000. Posted 2 days ago.';
   const addOffered = async (name: string, evidence: string, email: string, role = 'Head of Growth') => (await ok('POST', '/api/prospects', { company: name, source_url: `https://${name.toLowerCase().replace(/\W/g, '')}.example/need`, evidence, contact_email: email, contact_source_url: `https://${name.toLowerCase().replace(/\W/g, '')}.example/contact`, contact_name: 'Sam Lee', contact_role: role })).id as number;
@@ -751,6 +753,7 @@ async function suite() {
   await test('A multi-mode run spends credits across modes, never exceeds the limit, and uses basic searches', async () => {
     const calls0 = (await tavilyCalls()).length;
     const r = await ok('POST', '/api/discovery/run', { modes: ['explicit', 'problem', 'opportunity', 'partnership', 'trigger'], strategy: 'balanced' });
+    if (process.env.DBG) console.log('RAW2', JSON.stringify(sql("SELECT url, decision, result_class, reason FROM raw_results WHERE mode IN ('problem','trigger') ORDER BY id DESC LIMIT 12")), JSON.stringify(r.skipped));
     const calls = (await tavilyCalls()).slice(calls0); assert.equal(r.creditsUsed, calls.length); assert.ok(calls.length <= 12 && calls.length >= 5);
     for (const c of calls) assert.equal(c.search_depth, 'basic'); assert.ok(calls.some((c) => c.include_domains?.includes('reddit.com')), 'problem searches target public discussions'); assert.ok(calls.some((c) => c.topic === 'news'), 'trigger searches use news');
     assert.deepEqual(r.modes.map((m: any) => m.mode).sort(), ['explicit', 'opportunity', 'partnership', 'problem', 'trigger']); assert.ok(r.modes.every((m: any) => m.credits >= 1));
@@ -873,13 +876,70 @@ async function suite() {
   });
   await ctl(TP, 'set', { modeExtras: false }); resetCredits(); await settings({ tavily_daily_limit: '20' });
 
+  // ---------- Qualification pipeline: regression cases from the first live GrowNowNow run ----------
+  console.log('\nQ. Qualification, research and prioritisation');
+  resetCredits(); await ctl(TP, 'reset'); await ctl(TP, 'set', { grow: true, extras: false, modeExtras: false }); await settings({ discovery_credit_budget: '4', tavily_daily_limit: '20', research_reserve: '8' });
+  const growRun = await ok('POST', '/api/discovery/run', { modes: ['explicit'] });
+  const rawOf = (like: string) => sql(`SELECT decision, result_class, reason, stage FROM raw_results WHERE url LIKE '%${like}%'`)[0];
+  await test('A US-only listing is rejected for a Nigeria-based seller, with the reason and the original result kept', async () => {
+    assert.ok(!(await prospects()).some((p) => /complexly/i.test(p.source_url + p.company)), 'Complexly is not a prospect');
+    const r = rawOf('lifecycle-email-marketer-11111'); assert.equal(r.decision, 'rejected'); assert.equal(r.stage, 'eligibility'); assert.match(r.reason, /Location restriction/); assert.match(r.reason, /US/);
+  });
+  await test('One opportunity listed on two aggregators becomes one prospect, with the other listing kept as evidence', async () => {
+    const ps = (await prospects()).filter((p) => /seal commerce/i.test(p.company)); assert.equal(ps.length, 1, 'one Seal Commerce prospect');
+    assert.equal(ps[0].domain, '', 'an aggregator is never the business domain'); assert.equal(ps[0].identity_name, 'Seal Commerce'); assert.ok(ps[0].dup_sources.some((u: string) => /up2staff\.com/.test(u)) || /shine\.com/.test(ps[0].source_url));
+    assert.deepEqual([rawOf('seal-commerce/17845533').decision, rawOf('up2staff.com').decision].sort(), ['merged', 'prospect']);
+  });
+  await test('Articles about hiring a Klaviyo expert are kept as sources, never as businesses that are hiring', async () => {
+    for (const k of ['how-to-hire-a-klaviyo-expert', 'hire-klaviyo-expert-cost']) { const r = rawOf(k); assert.equal(r.decision, 'source', k); assert.equal(r.result_class, 'educational_article'); }
+    assert.ok(!(await prospects()).some((p) => /klaviyo-expert/.test(p.source_url)));
+  });
+  await test('Solombo and Ember Emails enter the research queue on their own evidence, with no email draft route yet', async () => {
+    const ps = await prospects(); const sol = ps.find((p) => /solombo/i.test(p.company)), emb = ps.find((p) => /ember emails/i.test(p.company));
+    assert.ok(sol && emb, 'both found: ' + ps.map((p) => p.company).join(', ')); for (const p of [sol, emb]) { assert.equal(p.queue, 'research'); assert.notEqual(p.status, 'qualified'); assert.ok(p.next_action.length > 10); assert.equal(p.contact_email, ''); assert.equal((await req('POST', `/api/prospects/${p.id}/draft`, {})).status, 400); }
+    assert.equal(emb.contact_route, 'professional_profile'); assert.ok(sol.dim_intent >= 60 && sol.dim_relevance >= 20); assert.ok(sol.availability !== 'likely_open', 'recent publication never means likely open');
+  });
+  await test('Discovery reports classes and rejections, and the funnel shows raw results, rejections and research candidates', async () => {
+    assert.ok(growRun.rejected >= 3); assert.ok(growRun.classes.educational_article >= 2); assert.ok(growRun.researchCandidates >= 2);
+    const f = await ok('GET', '/api/qualification/funnel'); const n = (k: string) => f.stages.find((s: any) => s.key === k).n;
+    assert.ok(n('raw') >= 7 && n('rejected') >= 3 && n('research') >= 2); assert.equal(f.credits.reserve, 8); assert.ok(f.rejectedByClass.some((r: any) => r.cls === 'educational_article'));
+    assert.equal(f.credits.used, growRun.creditsToday); assert.ok(f.efficiency.rawResults >= 7);
+    const raw = await ok('GET', '/api/qualification/raw?decision=source'); assert.ok(raw.results.length >= 2);
+  });
+  await test('Research uses credits from the shared budget, resolves the business site, and records contact and evidence without inventing anything', async () => {
+    await ctl(TP, 'reset'); const before = (await ok('GET', '/api/qualification/funnel')).credits;
+    const r = await ok('POST', '/api/research/run', { max: 3 }); assert.ok(r.researched >= 1);
+    const after = (await ok('GET', '/api/qualification/funnel')).credits; assert.equal(after.researchUsed - before.researchUsed, r.credits); assert.ok(after.used <= 20);
+    const done = (await prospects()).filter((p) => p.research && p.research.original); assert.ok(done.length >= 1); for (const p of done) { assert.ok(p.research.original.url); assert.equal(p.research.decisionMaker, null, 'unknown stays null'); }
+  });
+  await test('The credit reserve is held back for research: discovery cannot spend it', async () => {
+    resetCredits();
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date()); sql(`INSERT OR REPLACE INTO search_usage(day,credits,research_credits) VALUES('${day}',12,0)`);
+    await ctl(TP, 'reset'); const r = await ok('POST', '/api/discovery/run', { modes: ['explicit'] }); assert.equal(r.creditsUsed, 0); assert.match(r.error.message, /reserved for researching/);
+    assert.equal((await tavilyCalls()).length, 0, 'no search was made'); resetCredits();
+  });
+  await test('Existing records are requalified without losing evidence: US-only is rejected, aggregator domains cleared, and the owner can restore', async () => {
+    const ev = 'Remote Location USA Only. Complexly is looking for a freelance lifecycle email marketer to run Klaviyo retention flows and email marketing campaigns. Contract role. Apply now.';
+    sql(`INSERT INTO prospects(company,domain,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score)
+         VALUES('Remotive','remotive.com','https://remotive.com/remote-jobs/marketing/legacy-complexly-22222','Freelance Email Marketer at Complexly','2026-12-01','${ev}','[]','[]','[]','likely_open','US','Africa/Lagos','',56,'{}','discovered','tavily',strftime('%s','now'),strftime('%s','now'),0,'[]',50)`);
+    const r = await ok('POST', '/api/qualification/requalify', {}); assert.ok(r.checked >= 1 && r.rejected >= 1);
+    const row = sql("SELECT * FROM prospects WHERE source_url LIKE '%legacy-complexly%'")[0];
+    if (process.env.DBG) console.log('ROW', JSON.stringify({ s: row.status, q: row.queue, d: row.domain, p: row.prev_status, r: row.reject_reason, ev: row.evidence === ev }));
+    assert.equal(row.status, 'rejected'); assert.equal(row.queue, 'rejected'); assert.match(row.reject_reason, /Location restriction/); assert.equal(row.evidence, ev, 'original evidence untouched'); assert.equal(row.domain, ''); assert.equal(row.prev_status, 'discovered');
+    assert.equal((await req('POST', `/api/prospects/${row.id}/draft`, {})).status, 409);
+    const b = await ok('POST', '/api/qualification/bulk', { ids: [row.id], action: 'restore' }); assert.equal(b.changed, 1); assert.equal(sql(`SELECT status FROM prospects WHERE id=${row.id}`)[0].status, 'discovered');
+    const c = await ok('POST', '/api/qualification/bulk', { ids: [row.id], action: 'reject', reason: 'test' }); assert.equal(c.changed, 1); assert.equal(sql(`SELECT reject_stage FROM prospects WHERE id=${row.id}`)[0].reject_stage, 'owner');
+    assert.equal(((await ok('GET', '/api/prospects?queue=rejected')).prospects as any[]).some((p) => p.id === row.id), true);
+  });
+  await ctl(TP, 'set', { grow: false }); resetCredits(); await settings({ research_reserve: '8', discovery_credit_budget: '12' });
+
   await test('Authenticated browser: all tabs open, controls work and call the backend (Playwright)', async () => {
     await ctl(ZP, 'addcode', { code: 'ui-code-1234567890ab' });
     const out = await new Promise<string>((resolve, reject) => {
       const ch = spawn('node', ['test/ui/ui.cjs'], { cwd: ROOT, env: { ...process.env, BASE, ZOHO_PORT: String(ZP), AI_PORT: String(AP) } });
       let o = ''; ch.stdout.on('data', (d) => (o += d)); ch.stderr.on('data', (d) => (o += d));
       const t = setTimeout(() => { ch.kill(); reject(new Error('UI test timed out\n' + o)); }, 240_000);
-      ch.on('close', (code) => { clearTimeout(t); code === 0 ? resolve(o) : reject(new Error(o.slice(-1800))); });
+      ch.on('close', (code) => { clearTimeout(t); code === 0 ? resolve(o) : reject(new Error(o.slice(-3500))); });
     });
     console.log(out.split('\n').map((l) => '      ' + l).join('\n'));
   });

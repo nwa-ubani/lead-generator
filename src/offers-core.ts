@@ -171,6 +171,15 @@ const CASH_TEMPLATES: ((p: string, ind: string, mk: string) => string)[] = [
   (p) => `${p} one-off project "deadline"`,
 ];
 
+/** Customer language: how a buyer describes the problem, not how a seller names the service. */
+const CUSTOMER_TEMPLATES: ((p: string, ind: string, mk: string) => string)[] = [
+  (p) => `"we need help" ${p} freelancer OR agency`,
+  (p, ind) => `${ind} "looking for someone to" ${p}`,
+  (p) => `"can anyone recommend" ${p} agency OR freelancer`,
+  (p) => `"our team needs" ${p} contractor`,
+  (p, _i, mk) => `${p} "looking for a consultant" ${mk}`,
+];
+
 /** Queries for one offer, built from its own search phrases, industries and the business's markets. */
 export function offerQueries(offer: Offer, markets: string[], count: number, seed: string, recent: Set<string>, strategy: Strategy = 'balanced'): string[] {
   if (count <= 0) return [];
@@ -179,6 +188,7 @@ export function offerQueries(offer: Offer, markets: string[], count: number, see
   const mks = markets.length ? markets : [''];
   const tpl = [...TEMPLATES, ...(strategy === 'immediate_cash' || offer.dealType === 'one_off' ? CASH_TEMPLATES : []), ...(strategy === 'long_term' || offer.dealType === 'retainer' ? RETAINER_TEMPLATES : [])];
   const all: { q: string; key: string }[] = [];
+  for (const p of offer.problemPhrases ?? []) for (const [ti, f] of CUSTOMER_TEMPLATES.entries()) for (const ind of inds.slice(0, 2)) all.push({ q: f(p, ind, mks[(hash(p + ind) + ti) % mks.length]).replace(/\s+/g, ' ').trim(), key: 'cust:' + p });
   for (const p of phrases) for (const [ti, f] of tpl.entries()) for (const ind of inds) {
     const mk = mks[(hash(p + ind) + ti) % mks.length];
     const q = f(p, ind, mk).replace(/\s+/g, ' ').trim();

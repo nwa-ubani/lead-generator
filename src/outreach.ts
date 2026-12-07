@@ -60,7 +60,9 @@ export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
 export async function createDraft(env: Env, prospectId: number, step: 'initial' | 'followup1' | 'followup2' = 'initial') {
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(prospectId).first<any>();
   if (!p) throw new HttpError(404, 'Prospect not found');
+  if (p.queue === 'rejected') throw new HttpError(409, 'This prospect was rejected' + (p.reject_reason ? ': ' + p.reject_reason : '') + ' Restore it first if you disagree.');
   if (!p.contact_email) throw new HttpError(400, 'No verified public contact email. Run research first or add one with its source.');
+  if (p.email_kind === 'guessed') throw new HttpError(409, 'The only email on file is a guess. Find a published address before drafting.');
   if (p.track === 'recovery') throw new HttpError(409, 'This prospect comes from your mailbox history. Use "Draft follow-up" so the message is a threaded reply that you approve.');
   if (['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate'].includes(p.status)) throw new HttpError(409, 'This prospect is ' + p.status + ' and cannot receive outreach.');
   if (p.track === 'inferred' && step !== 'initial') throw new HttpError(409, 'Inferred opportunities get one considered first message and no automatic follow-ups.');

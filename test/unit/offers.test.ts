@@ -60,7 +60,8 @@ test('queries come from the offer own phrases, industries and markets, avoid rec
   const o = byName('Email marketing');
   const qs = oc.offerQueries(o, ['Kenya'], 12, 'seed', new Set());
   assert.equal(new Set(qs).size, qs.length); assert.ok(qs.length >= 8);
-  assert.ok(qs.every((q) => o.searchPhrases.some((p) => q.includes(p))), 'every query contains one of this offer phrases');
+  assert.ok(qs.every((q) => [...o.searchPhrases, ...o.problemPhrases].some((p) => q.includes(p))), 'every query contains one of this offer phrases');
+  assert.ok(qs.some((q) => /we need help|looking for someone|recommend|our team needs|consultant/.test(q)), 'some queries use customer language');
   assert.ok(qs.some((q) => o.industries.some((i) => q.includes(i))), 'industries are used'); assert.ok(qs.some((q) => q.includes('Kenya')), 'markets are used');
   assert.ok(!qs.some((q) => /proofread|lifecycle|churn/.test(q)), 'no phrases from other offers');
   const again = oc.offerQueries(o, ['Kenya'], 12, 'seed', new Set(qs.map((q) => q.toLowerCase()))); assert.equal(again.filter((q) => qs.includes(q)).length, 0);

@@ -32,7 +32,7 @@ test('trigger extraction finds the company and event from a headline, and ignore
 test('each mode builds its own kind of search: professional terms, plain-language problems, discussions, news, agencies, company sites', () => {
   const none = new Set<string>(); const go = (m: mc.Mode, n = 6) => mc.modeQueries(m, email, ['Nigeria'], n, 's', none, 'balanced', TODAY);
   const explicit = go('explicit'), problem = go('problem'), opp = go('opportunity'), partner = go('partnership'), trig = go('trigger'), rec = go('recovery');
-  assert.ok(explicit.every((j) => email.searchPhrases.some((p) => j.q.includes(p)))); assert.ok(explicit.every((j) => j.topic === 'general' && !j.includeDomains));
+  assert.ok(explicit.every((j) => [...email.searchPhrases, ...email.problemPhrases].some((p) => j.q.includes(p)))); assert.ok(explicit.every((j) => j.topic === 'general' && !j.includeDomains));
   assert.ok(problem.length >= 3 && problem.every((j) => email.problemPhrases.some((p) => j.q.includes(p)))); assert.ok(problem.every((j) => j.includeDomains?.includes('reddit.com')));
   assert.ok(opp.every((j) => /startup|company|business/.test(j.q)) && opp.every((j) => j.excludeDomains!.includes('techcabal.com')));
   assert.ok(partner.every((j) => /agency|white label|network|vendor/i.test(j.q)));

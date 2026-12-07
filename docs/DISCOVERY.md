@@ -44,3 +44,17 @@ previous outreach status, and the verified facts shown separately from the infer
 ## When Run discovery is disabled or fails
 The Overview shows the exact reason and what to do, for example: no Tavily key saved, today's credits used up (with the reset time), credits-per-run set to 0, every offer paused,
 no mode selected, offers required for the inferred modes, or Zoho not connected for recovery. A failed search mid-run keeps what it found and reports the failure.
+
+## Qualification pipeline (after the first live run)
+
+Fewer, better opportunities. Every search result now goes through the same steps before it can become a prospect:
+
+1. **Classification** (`src/classify.ts`): explicit purchase request, paid freelance or contract, procurement, problem signal, observable opportunity, agency partnership, business trigger, existing relationship, or one of educational article, service advertisement, competitor, job aggregator or directory, irrelevant. Only the buyer classes can become prospects. Articles, directories and advertisements are logged as sources.
+2. **Hard eligibility** (`src/qualify-core.ts`): location rules (a stated country restriction must include the seller's country, "remote" is never read as worldwide), on-site or hybrid work, full-time employment, closed or stale listings, stated budgets below the minimum deal value, exclusion terms and sources. These run before any score and a high keyword match cannot override them.
+3. **Identity**: the buying business is read from the listing, not the job board. Aggregator and news hosts never become the business domain. The same job listed on several sites is merged into one prospect and the other links are kept as supporting evidence. Different roles at one business stay separate.
+4. **Research** (`/api/research/run`, the cron tick and the button after each discovery run): up to 3 candidates per call, finds the official website, reads the public pages (robots.txt respected), looks for a published email, form or contact page, and stores a research record. Unknown fields stay empty.
+5. **Queues**: Research queue, Qualified (no email route), Contactable (published email), Outreach ready (strongest evidence). Relevance, intent, commercial readiness and evidence confidence are stored separately. Availability is only "open" when the text says so (a deadline or "applications open"); a recent date never counts.
+6. **Credits**: discovery and research share the daily Tavily allowance. `research_reserve` (default 8 of 20) is held back for research. The Funnel view shows credits used, remaining, split and credits per actionable prospect.
+7. **Requalify**: "Re-check all with the new rules" re-judges stored prospects that have not been contacted. Nothing is deleted. Rejected records keep their evidence and a reason and can be restored.
+
+Only a published business email creates an email draft. A form, a listing or a profile gets a recommended channel instead.

@@ -51,3 +51,7 @@ Read this before the first live campaign.
 * **Recovery follow-ups to your own last message** are sent as a new message, not a threaded reply, because only incoming messages are used as the reply target.
 * **Recovered conversations are never auto-sent.** Every follow-up needs your approval and live sending enabled.
 * **Tavily credit use is exact for searches, not for research.** Each web search and each "find official website" step costs one basic credit and is counted; the app stops at your daily limit. Your Tavily plan's own monthly allowance and overage setting are only visible in your Tavily dashboard.
+
+## Qualification rules are heuristics
+
+Classification, location and employment detection read the text a search returns, which is often a short snippet. Some real opportunities will be sent to the research queue or rejected wrongly, and some weak ones will pass. Every rejection is logged with its reason and can be restored. The rules were checked against the first live GrowNowNow results (a US-only listing, one job on two aggregators, advice articles, and two genuine leads) but not against a wide sample.

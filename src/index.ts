@@ -5,6 +5,7 @@ import { getSetting, invalidateSettings, publicSettings, setSetting, deleteSetti
 import * as zoho from './zoho.ts';
 import { testTavily, creditsUsedToday, dailyLimit } from './tavily.ts';
 import { testAi, assist, aiConfig, aiReady, listModels } from './ai.ts';
+import { requalifyAll, bulkSetQueue, funnel, runResearchQueue } from './qualify.ts';
 import { enrichProspect, getProfile, runDiscovery, previewDiscovery, discoveryReadiness, selectedModes } from './discovery.ts';
 import { dossier } from './dossier.ts';
 import { runRecovery, draftRecoveryFollowup } from './recovery.ts';
@@ -69,8 +70,7 @@ async function runScheduledInner(env: Env) {
     const last = await env.DB.prepare('SELECT max(started_at) t FROM discovery_runs').first<any>();
     if (now() - (last?.t ?? 0) > 20 * 3600) await runDiscovery(env);
   }
-  const ids = (await env.DB.prepare("SELECT id FROM prospects WHERE status='discovered' ORDER BY score DESC LIMIT 3").all<any>()).results;
-  for (const r of ids) { try { await enrichProspect(env, r.id); } catch { /* next tick */ } }
+  try { await runResearchQueue(env, 2); } catch { /* next tick */ }
   return t;
 }
 
@@ -242,6 +242,15 @@ async function route(req: Request, env: Env): Promise<Response> {
     await setSetting(env, 'business_profile', JSON.stringify(p));
     return json(p);
   }
+  if (path === '/api/qualification/funnel' && method === 'GET') return json(await funnel(env));
+  if (path === '/api/qualification/requalify' && method === 'POST') return json(await requalifyAll(env, { ids: Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : undefined }));
+  if (path === '/api/qualification/bulk' && method === 'POST') return json(await bulkSetQueue(env, Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : [], body.action === 'restore' ? 'restore' : 'reject', str(body.reason, 300)));
+  if (path === '/api/qualification/raw' && method === 'GET') {
+    const dec = url.searchParams.get('decision');
+    const rows = (await env.DB.prepare(`SELECT id, url, host, title, snippet, query, mode, result_class, decision, reason, stage, prospect_id, created_at FROM raw_results ${dec ? 'WHERE decision=?' : ''} ORDER BY id DESC LIMIT 200`).bind(...(dec ? [dec] : [])).all<any>()).results;
+    return json({ results: rows });
+  }
+  if (path === '/api/research/run' && method === 'POST') return json(await runResearchQueue(env, Number(body.max) || 3));
   if (path === '/api/prospects' && method === 'GET') return json(await listProspects(env, url));
   if (path === '/api/prospects' && method === 'POST') return json(await addProspect(env, body), 201);
   n = id(/^\/api\/prospects\/(\d+)\/research$/);
@@ -391,16 +400,17 @@ async function dashboard(env: Env) {
 }
 
 async function listProspects(env: Env, url: URL) {
-  const st = url.searchParams.get('status'), track = url.searchParams.get('track'), mode = url.searchParams.get('mode');
+  const st = url.searchParams.get('status'), track = url.searchParams.get('track'), mode = url.searchParams.get('mode'), queue = url.searchParams.get('queue');
   const where: string[] = [], args: any[] = [];
   if (st) { where.push('p.status=?'); args.push(st); }
   if (track && ['explicit', 'inferred', 'recovery'].includes(track)) { where.push('p.track=?'); args.push(track); }
+  if (queue && ['rejected', 'research', 'qualified', 'contactable', 'outreach_ready'].includes(queue)) { where.push('p.queue=?'); args.push(queue); }
   if (mode && (MODE_LIST as string[]).includes(mode)) { where.push('p.discovery_mode=?'); args.push(mode); }
   const sql = 'SELECT p.*, o.name offer_name FROM prospects p LEFT JOIN offers o ON o.id=p.offer_id' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY (p.track=\'explicit\') DESC, p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300';
   const rows = (await env.DB.prepare(sql).bind(...args).all<any>()).results;
   return { prospects: rows.map((r) => shape({ ...r, offer_name: r.offer_name ?? '' })) };
 }
-const shape = (p: any) => ({ ...p, mode_data: JSON.parse(p.mode_data || '{}'), offer_match: JSON.parse(p.offer_match || '[]'), intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null });
+const shape = (p: any) => ({ ...p, mode_data: JSON.parse(p.mode_data || '{}'), offer_match: JSON.parse(p.offer_match || '[]'), intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null, research: (() => { try { const r = JSON.parse(p.research_json || '{}'); delete r.pageText; return r; } catch { return {}; } })(), dup_sources: (() => { try { return JSON.parse(p.dup_sources || '[]'); } catch { return []; } })(), research_json: undefined });
 
 async function getProspect(env: Env, id: number) {
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(id).first<any>();
@@ -445,6 +455,9 @@ async function addProspect(env: Env, d: Record<string, any>) {
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).bind(company, domainOf(contactSrc || source), str(d.contact_name, 120), str(d.contact_role, 80), email, contactSrc, source, str(d.source_title, 200) || company, date.date, evidence, JSON.stringify(signals), JSON.stringify(facts),
     JSON.stringify([{ claim: 'Availability: ' + av.value, basis: av.basis }]), av.value, country, timezoneFor(country, tz), segment, sc.total, JSON.stringify(sc.breakdown), email ? 'qualified' : 'needs_contact', 'manual', now(), now(), offer?.id ?? 0, JSON.stringify(ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }))), prio, sc.total).run();
+  // You added it with evidence yourself, so it skips the research queue.
+  await env.DB.prepare("UPDATE prospects SET queue=?, eligibility='yes', research_state='skipped', contact_route=?, contact_detail=?, email_kind=?, result_class='explicit_request', class_reason='Added by you with your own evidence', next_action=? WHERE id=?")
+    .bind(email ? 'contactable' : 'qualified', email ? 'published_email' : 'none', email, email ? 'published' : '', email ? 'Draft a message and approve it.' : 'Find a contact route.', r.meta.last_row_id).run();
   return { id: r.meta.last_row_id, score: sc.total };
 }
 
@@ -456,6 +469,8 @@ async function patchProspect(env: Env, id: number, d: Record<string, any>) {
     if (!allowed.includes(d.status)) throw new HttpError(400, 'Status cannot be set to ' + str(d.status, 30) + ' by hand');
     if (['replied', 'declined', 'bounced', 'unsubscribed'].includes(p.status) && ['qualified', 'needs_contact'].includes(d.status)) throw new HttpError(400, 'This contact replied, declined, bounced or opted out and cannot go back into outreach.');
     await env.DB.prepare('UPDATE prospects SET status=?, updated_at=? WHERE id=?').bind(d.status, now(), id).run();
+    if (d.status === 'rejected') await env.DB.prepare("UPDATE prospects SET queue='rejected', prev_status=?, reject_reason='Rejected by you', reject_stage='owner' WHERE id=?").bind(p.status, id).run();
+    else if (['qualified', 'needs_contact'].includes(d.status)) await env.DB.prepare("UPDATE prospects SET queue=CASE WHEN contact_email<>'' THEN 'contactable' ELSE 'qualified' END, reject_reason='', reject_stage='' WHERE id=?").bind(id).run();
     if (['rejected', 'lost', 'won'].includes(d.status)) await env.DB.prepare("UPDATE messages SET status='cancelled', error='Prospect closed', updated_at=? WHERE prospect_id=? AND status IN ('pending_approval','scheduled') AND kind<>'reply'").bind(now(), id).run();
   }
   if (d.contact_email !== undefined) {

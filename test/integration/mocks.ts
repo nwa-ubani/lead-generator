@@ -83,7 +83,7 @@ export function startZoho(port: number) {
 }
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400_000).toISOString();
-export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0, extras: false, modeExtras: false, upgradeExtra: false };
+export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0, extras: false, modeExtras: false, upgradeExtra: false, grow: false };
 
 export function startTavily(port: number) {
   const s = tavilyState;
@@ -106,6 +106,18 @@ export function startTavily(port: number) {
       ] });
     }
     const lq = String(d.query).toLowerCase(); const extra: any[] = [];
+    if (s.grow && !/official website contact/.test(lq)) {
+      // Real result shapes from the first GrowNowNow live run: a US-only listing, one job on two aggregators, advice articles, and two real leads.
+      return send(res, 200, { query: d.query, results: [
+        { title: 'Lifecycle Email Marketing Manager at Complexly | Remotive', url: 'https://remotive.com/remote-jobs/marketing/lifecycle-email-marketer-11111', score: 0.9, published_date: daysAgo(2), content: 'Complexly is looking for a freelance lifecycle email marketer to run Klaviyo retention flows. Contract role. Remote Location 🇺🇸 USA Only. Apply now.' },
+        { title: 'Freelance Email Marketing Specialist - Seal Commerce', url: 'https://www.shine.com/jobs/freelance-email-marketing-specialist/seal-commerce/17845533', score: 0.85, published_date: daysAgo(3), content: 'Seal Commerce is looking for a freelance email marketing specialist for Klaviyo flows and email campaigns. Contract basis, remote. Apply now.' },
+        { title: 'Email Marketing Specialist at Seal Commerce | Up2Staff', url: 'https://up2staff.com/jobs/email-marketing-specialist-seal-commerce-5521', score: 0.8, published_date: daysAgo(3), content: 'Seal Commerce is looking for an email marketing specialist for Klaviyo flows and email campaigns on a freelance contract basis. Apply now.' },
+        { title: 'How to Hire a Klaviyo Expert: What to Look For', url: 'https://www.agencyx.example/blog/how-to-hire-a-klaviyo-expert', score: 0.8, published_date: daysAgo(10), content: 'Looking for a Klaviyo expert? Here is a guide to hiring one, what to ask in interviews, and what to avoid.' },
+        { title: 'Hire a Klaviyo Expert: Cost and Agency Rates', url: 'https://klaviyoguides.example/hire-klaviyo-expert-cost', score: 0.8, published_date: daysAgo(12), content: 'We are looking at what a Klaviyo expert costs. Agency rates range widely. Our guide explains pricing.' },
+        { title: 'Lifecycle email copywriter, Solombo · We The Freelancers', url: 'https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter', score: 0.8, published_date: daysAgo(4), content: 'Solombo, an e-commerce brand, is looking for a freelance lifecycle email copywriter for Klaviyo flows and email campaigns. Worldwide applicants welcome. Pay $60 per email. Apply now.' },
+        { title: 'Zach Harris on LinkedIn: Ember Emails is looking for freelance email copywriters', url: 'https://www.linkedin.com/posts/zachharris_ember-emails-looking-activity-7001', score: 0.8, published_date: daysAgo(5), content: 'We have taken Ember Emails to seven figures and we are looking for freelance retention email copywriters to handle overflow. DM me.' },
+      ] });
+    }
     if (s.modeExtras) {
       const mk = (title: string, url: string, content: string, age: number | null) => ({ title, url, content, score: 0.7, ...(age === null ? {} : { published_date: daysAgo(age) }) });
       if (d.include_domains?.length) {

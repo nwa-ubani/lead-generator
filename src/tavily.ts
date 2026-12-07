@@ -21,12 +21,13 @@ export async function creditsUsedToday(env: Env): Promise<number> {
 }
 
 /** Atomically reserve credits BEFORE calling Tavily. Fails closed when the cap would be exceeded. */
-export async function reserveCredits(env: Env, n: number): Promise<void> {
+export async function reserveCredits(env: Env, n: number, purpose: 'discovery' | 'research' = 'discovery'): Promise<void> {
   const limit = await dailyLimit(env);
   const day = await today(env);
   await env.DB.prepare('INSERT OR IGNORE INTO search_usage(day,credits) VALUES(?,0)').bind(day).run();
   const r = await env.DB.prepare('UPDATE search_usage SET credits=credits+? WHERE day=? AND credits+?<=?').bind(n, day, n, limit).run();
   if (!r.meta.changes) throw new HttpError(429, `Daily Tavily limit reached (${limit} credits). No search was made. Resets at midnight ${await getSetting(env, 'owner_timezone')}.`, { code: 'credit_limit' });
+  if (purpose === 'research') await env.DB.prepare('UPDATE search_usage SET research_credits=research_credits+? WHERE day=?').bind(n, day).run();
 }
 
 async function refundCredits(env: Env, n: number) {
@@ -40,6 +41,7 @@ export interface SearchOpts {
   topic?: 'general' | 'news';
   includeDomains?: string[];
   excludeDomains?: string[];
+  purpose?: 'discovery' | 'research';
 }
 
 export function tavilyUrl(env: Env) {
@@ -50,7 +52,7 @@ export function tavilyUrl(env: Env) {
 export async function tavilySearch(env: Env, o: SearchOpts): Promise<TavilyResult[]> {
   const key = await getSetting(env, 'tavily_api_key');
   if (!key) throw new HttpError(400, 'Tavily API key is not configured. Add it under Integrations.');
-  await reserveCredits(env, 1);
+  await reserveCredits(env, 1, o.purpose ?? 'discovery');
   const body: Record<string, unknown> = {
     query: o.query.slice(0, 380),
     search_depth: 'basic',
