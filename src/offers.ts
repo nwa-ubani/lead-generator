@@ -4,8 +4,8 @@ import { type Offer, OfferError, offerFromRow, validateOffer, matchOffers, type 
 import { GROWNOWNOW_OFFERS } from './offers-seed.ts';
 import { getProfile } from './discovery.ts';
 
-const COLS = ['name', 'status', 'description', 'problem', 'outcome', 'icp', 'industries', 'decision_makers', 'buying_signals', 'search_phrases', 'negative_keywords', 'price_from', 'min_deal', 'currency', 'deposit_pct', 'delivery_time', 'weekly_capacity', 'proof', 'proof_urls', 'channel', 'exclusions', 'deal_type'];
-const values = (o: Omit<Offer, 'id' | 'sortOrder'>) => [o.name, o.status, o.description, o.problem, o.outcome, o.icp, JSON.stringify(o.industries), JSON.stringify(o.decisionMakers), JSON.stringify(o.buyingSignals), JSON.stringify(o.searchPhrases), JSON.stringify(o.negativeKeywords), o.priceFrom, o.minDeal, o.currency, o.depositPct, o.deliveryTime, o.weeklyCapacity, o.proof, JSON.stringify(o.proofUrls), o.channel, JSON.stringify(o.exclusions), o.dealType];
+const COLS = ['name', 'status', 'description', 'problem', 'outcome', 'icp', 'industries', 'decision_makers', 'buying_signals', 'search_phrases', 'problem_phrases', 'negative_keywords', 'price_from', 'min_deal', 'currency', 'deposit_pct', 'delivery_time', 'weekly_capacity', 'proof', 'proof_urls', 'channel', 'exclusions', 'deal_type'];
+const values = (o: Omit<Offer, 'id' | 'sortOrder'>) => [o.name, o.status, o.description, o.problem, o.outcome, o.icp, JSON.stringify(o.industries), JSON.stringify(o.decisionMakers), JSON.stringify(o.buyingSignals), JSON.stringify(o.searchPhrases), JSON.stringify(o.problemPhrases), JSON.stringify(o.negativeKeywords), o.priceFrom, o.minDeal, o.currency, o.depositPct, o.deliveryTime, o.weeklyCapacity, o.proof, JSON.stringify(o.proofUrls), o.channel, JSON.stringify(o.exclusions), o.dealType];
 
 export async function listOffers(env: Env, activeOnly = false): Promise<Offer[]> {
   const rows = (await env.DB.prepare(activeOnly ? "SELECT * FROM offers WHERE status='active' ORDER BY sort_order, id" : 'SELECT * FROM offers ORDER BY sort_order, id').all<any>()).results;

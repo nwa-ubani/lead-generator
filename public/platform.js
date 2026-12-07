@@ -48,7 +48,8 @@ window.Platform = (() => {
   // ---------- Autopilot tab ----------
   const btn = mkbtn('ap');
   let sub = 'Overview', busy = '';
-  const subs = ['Overview', 'Prospects', 'Assistant', 'Sales', 'Suppression'];
+  const subs = ['Overview', 'Prospects', 'Recovery', 'Assistant', 'Sales', 'Suppression'];
+  let pf = 'all'; // prospect filter
 
   async function autopilot() {
     q('view').innerHTML = `<section class="panel"><h2>Autopilot</h2><p class="muted">Loading…</p></section>`;
@@ -79,20 +80,39 @@ window.Platform = (() => {
     const c = d.control;
     if (sub === 'Overview') {
       const od = await call('/api/offers'); const offerPicker = pickerHtml(od);
+      const rd = await call('/api/discovery/readiness'); const modeInfo = rd.modeInfo; const selectedModes = rd.modes;
       const p = d.prospects, m = d.messages, n = (o, k) => o[k] || 0;
       body.innerHTML = `<section class="panel"><h2>Where things stand</h2><div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
         ${[['Discovered', n(p, 'discovered')], ['Qualified', n(p, 'qualified')], ['Needs contact', n(p, 'needs_contact')], ['Awaiting approval', n(m, 'pending_approval')], ['Scheduled', n(m, 'scheduled')], ['Contacted', n(p, 'contacted')], ['Replied', n(p, 'replied')], ['Won', n(p, 'won')]].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join('')}</div></section>
-        <section class="panel" style="margin-top:16px"><h2>Find new opportunities</h2><p class="muted">Runs basic Tavily searches built from each active offer's own search phrases, industries and your markets. Each search uses 1 credit; the daily cap is ${d.search.limit}. Nothing is contacted by discovery.</p>
+        <section class="panel" style="margin-top:16px"><h2>Find new opportunities</h2><p class="muted">Six ways to find prospects. <b>Explicit requests</b> and <b>inferred needs</b> are qualified and scored separately: an inferred need is never counted as buying intent and is never auto-approved. Web modes use basic Tavily searches (1 credit each, daily cap ${d.search.limit}). Opportunity recovery reads your own mailbox and uses no credits. Nothing is contacted by discovery.</p>
+        <div id="modePick">${modePickerHtml(modeInfo, selectedModes)}</div>
+        <div id="readiness"></div>
         ${offerPicker}
-        <div class="actions">${btn('Preview searches', 'planPreview')}${btn(busy === 'disc' ? 'Searching…' : 'Run discovery', 'discover', '', 'primary', busy ? 'disabled' : '')}${btn('Research next 4 prospects', 'researchBatch')}</div><div id="discOut"></div></section>
+        <div class="actions">${btn('Preview searches', 'planPreview')}<button type="button" class="primary" id="runDisc" data-ap="discover">Run discovery</button>${btn('Research next 4 prospects', 'researchBatch')}</div><div id="discOut"></div></section>
         <section class="panel" style="margin-top:16px"><h2>Live sending</h2>${c.sendEnabled
           ? `<p>Live sending is <b>enabled</b>. Pilot limit: ${c.initialLimit} approved initial emails per day.</p>${btn('Disable live sending', 'disableSending')}`
           : `<p class="notice">Live sending is <b>off</b>. Nothing leaves your mailbox. Review a few drafts first, then approve the first campaign. This switch is yours alone.</p>
              <div class="field"><label for="campConfirm">Type APPROVE FIRST CAMPAIGN to enable live sending</label><input id="campConfirm" autocomplete="off"></div>${btn('Approve first campaign', 'approveCampaign', '', 'primary')}`}</section>`;
+      refreshReadiness();
     } else if (sub === 'Prospects') {
-      const r = await call('/api/prospects');
-      body.innerHTML = `<section class="panel"><div class="sectionhead"><h2>Ranked prospects</h2>${btn('+ Add manually', 'addProspect')}</div><p class="muted">Ranked by relevance, buying intent, budget evidence, timing, decision-maker authority and contact route. Facts come from the source page; assumptions are labelled.</p>
-        ${r.prospects.map(prospectCard).join('') || '<div class="empty">No prospects yet. Run discovery from the Overview section.</div>'}</section>`;
+      const q2 = { all: '', explicit: '?track=explicit', partnership: '?mode=partnership', inferred: '?track=inferred', recovery: '?track=recovery' }[pf] || '';
+      const r = await call('/api/prospects' + q2);
+      const FILTERS = [['all', 'All'], ['explicit', 'Explicit buying intent'], ['partnership', 'Partnerships'], ['inferred', 'Inferred needs'], ['recovery', 'Recovered conversations']];
+      body.innerHTML = `<section class="panel"><div class="sectionhead"><h2>Prospects</h2>${btn('+ Add manually', 'addProspect')}</div>
+        <div class="actions" style="margin:0 0 10px">${FILTERS.map(([v, l]) => btn(l, 'pfilter', v, v === pf ? 'primary' : 'secondary')).join('')}</div>
+        <p class="muted">${{ all: 'Explicit buying intent is listed first, then inferred needs. Scores mean different things: an explicit score measures a real request; an inferred score measures how strong the evidence of a need is. Open the dossier for the full picture.', explicit: 'Real requests: someone asked for a product, service, freelancer, agency or quote.', partnership: 'Agencies and providers looking for contractors, subcontractors or extra capacity.', inferred: 'Needs the app inferred from public problems, website gaps and company events. These people have NOT asked to buy. Outreach is always approved by you, one at a time.', recovery: 'Conversations from your own mailbox worth reviving.' }[pf]}</p>
+        ${r.prospects.map(prospectCard).join('') || '<div class="empty">Nothing here yet. Run discovery from the Overview section.</div>'}</section>`;
+    } else if (sub === 'Recovery') {
+      const r = await call('/api/recovery');
+      body.innerHTML = `<section class="panel"><div class="sectionhead"><h2>Recover opportunities</h2>${btn('Scan Zoho history', 'recoveryScan', '', 'primary')}</div>
+        <p class="muted">Reads older Inbox and Sent mail in your Zoho mailbox (a limited number of messages per scan, continuing where the last scan stopped) and finds: unanswered enquiries, unfinished negotiations, interested prospects who went quiet, and sent emails with no reply. People who declined, unsubscribed or bounced are protected automatically. No Tavily credits are used and nothing is sent.</p>
+        <p class="tag">${r.lastRun ? 'Last scan ' + E(fmt(r.lastRun.at)) + ': ' + r.lastRun.candidates + ' opportunities, ' + r.lastRun.created + ' new prospects.' : 'No scan yet.'} History position: Inbox ${r.cursor.inbox}, Sent ${r.cursor.sent} (1 means the start or fully scanned).</p>
+        <div id="recOut"></div>
+        ${r.items.map((i) => `<article class="lead"><div class="sectionhead"><h3>${E(i.company)} · ${E(i.email)}</h3>${pill(i.recovery ? i.recovery.categoryLabel || i.recovery.label : 'Recovered', i.recovery && i.recovery.category === 'unanswered_enquiry')} ${pill(i.score + '/100')}</div>
+          <p class="tag">${i.recovery ? E(i.recovery.reason) + ' Idle ' + i.recovery.daysIdle + ' day(s).' : ''}</p>
+          ${(i.recovery?.evidence || []).slice(-2).map((e) => `<div class="listrow"><small>${E(e.dir === 'in' ? 'They wrote' : 'You wrote')} · ${E(fmt(e.at))}</small><br>${E(e.text)}</div>`).join('')}
+          <div id="rec${i.id}"></div>
+          <div class="actions">${btn('Dossier', 'dossier', i.id)}${['declined', 'unsubscribed', 'bounced'].includes(i.status) ? '' : btn('Draft follow-up', 'recoveryDraft', i.id, 'primary')}${btn('Open conversation', 'openConvo', i.id)}</div></article>`).join('') || '<div class="empty">No recovered opportunities yet. Click Scan Zoho history.</div>'}</section>`;
     } else if (sub === 'Assistant') {
       const ps = (await call('/api/prospects')).prospects;
       body.innerHTML = `<section class="panel"><h2>Sales assistant</h2><p class="muted">${E(d.ai.label)}. Drafts only: you review and send. Prices, discounts, terms and payment requests always need your own numbers.</p>
@@ -139,22 +159,55 @@ window.Platform = (() => {
     strategy: q('discStrategy')?.value,
   });
 
+  const modePickerHtml = (info, selected) => `<div class="field"><label>Discovery modes</label></div>${info.map((m) => `<label class="radio"><input type="checkbox" data-mode="${m.id}" ${selected.includes(m.id) ? 'checked' : ''}> <b>${E(m.label)}</b> ${pill(m.track === 'explicit' ? 'explicit intent' : m.track === 'inferred' ? 'inferred need' : 'your mailbox', m.track !== 'explicit')} ${m.tavily ? pill('uses credits') : pill('free')}<br><small>${E(m.blurb)}</small>${m.caution ? `<br><small><i>${E(m.caution)}</i></small>` : ''}</label>`).join('')}`;
+  const chosenModes = () => [...document.querySelectorAll('[data-mode]:checked')].map((x) => x.dataset.mode);
+  async function refreshReadiness() {
+    const box = q('readiness'), run = q('runDisc'); if (!box) return;
+    try {
+      const r = await call('/api/discovery/readiness?modes=' + encodeURIComponent(chosenModes().join(',')));
+      box.innerHTML = (r.blockers.length ? `<div class="notice" role="alert"><b>Run discovery is disabled:</b>${r.blockers.map((b) => `<br>• ${E(b.message)} <i>${E(b.fix)}</i>`).join('')}</div>` : `<p class="tag">Ready. ${r.credits.remaining} of ${r.credits.limit} credits left today; up to ${Math.min(r.credits.perRun, r.credits.remaining)} will be used per run.</p>`)
+        + (r.warnings.length ? `<div class="notice">${r.warnings.map((b) => `• ${E(b.message)} <i>${E(b.fix)}</i>`).join('<br>')}</div>` : '');
+      if (run) { run.disabled = !r.canRun; run.title = r.canRun ? '' : r.blockers.map((b) => b.message).join(' '); }
+    } catch (er) { box.innerHTML = `<p class="notice">Could not check readiness: ${E(er.message)}</p>`; }
+  }
+  document.addEventListener('change', (e) => { if (e.target.matches?.('[data-mode]')) refreshReadiness(); });
+  const li = (arr, f) => arr.map((x) => `<li>${f(x)}</li>`).join('') || '<li class="muted">None</li>';
+  const dossierHtml = (d) => `<div class="rec dossier">
+    <div class="sectionhead"><h3>Dossier: ${E(d.prospect.company)}</h3><span>${pill(d.prospect.mode.label)} ${pill(d.prospect.scoreLabel, d.prospect.track !== 'explicit')}</span></div>
+    <p class="muted">${E(d.scores.note)}</p>
+    <h4>Source</h4><p>${E(d.source.kind)}${d.source.url ? ` · <a href="${E(d.source.url)}" target="_blank" rel="noopener noreferrer">original source ↗</a>` : ' · ' + E(d.source.ref)} · published ${E(d.source.published || 'date unknown')} · ${E(d.freshness.label)} · availability ${E((d.freshness.availability || '').replace('_', ' '))}</p>
+    <h4>Evidence</h4><p>${E(d.evidence.summary)}</p><ul>${li(d.evidence.quotes, E)}</ul>
+    <h4>Business and product</h4><p>${E(d.business.name)}${d.business.website ? ` · <a href="${E(d.business.website)}" target="_blank" rel="noopener noreferrer">${E(d.business.domain)} ↗</a>` : ''} · ${E(d.business.segment)} · ${E(d.business.country)}${d.business.summary ? '<br>' + E(d.business.summary) : ''}${d.business.headline ? '<br><i>' + E(d.business.headline) + '</i>' : ''}</p>
+    <h4>Target customer and decision-maker</h4><p>${E(d.targetCustomer)}<br>${d.decisionMaker.verified ? 'Contact: ' + E([d.decisionMaker.verified.name, d.decisionMaker.verified.role].filter(Boolean).join(', ')) : 'Likely roles: ' + E(d.decisionMaker.likelyRoles.join(', ') || 'unknown')}<br><small>${E(d.decisionMaker.note)}</small></p>
+    <h4>Contact channel</h4><p>${d.contact.email ? `<b>${E(d.contact.email)}</b> ${d.contact.verified ? pill('verified public') : pill('unverified', true)}` : 'No verified contact yet.'}${d.contact.foundAt && /^http/.test(d.contact.foundAt) ? ` <a href="${E(d.contact.foundAt)}" target="_blank" rel="noopener noreferrer">where found ↗</a>` : ''}${d.contact.channels.length ? '<br>Other public channels: ' + d.contact.channels.map((c) => /^http/.test(c) ? `<a href="${E(c)}" target="_blank" rel="noopener noreferrer">${E(c)}</a>` : E(c)).join(', ') : ''}<br><small>${E(d.contact.note)}</small></p>
+    ${recHtml(d.offer)}
+    <h4>Budget evidence</h4><p>${d.budget.stated ? 'Stated: <b>' + E(d.budget.stated) + '</b>. ' : ''}${E(d.budget.note)}</p>
+    <h4>Why this prospect is relevant</h4><p>${E(d.relevance.join(' · ') || 'Matched on the offer text.')}</p>
+    <h4>Recommended outreach approach</h4><p>${E(d.approach.text)}<br><small>${E(d.approach.channel)}</small></p>
+    <h4>Suggested next action</h4><ol>${li(d.nextActions, E)}</ol>
+    <h4>Previous outreach</h4><p>${pill(d.previousOutreach.status)} ${d.previousOutreach.messages.map((m) => E(m.kind + ' ' + m.status)).join(', ')}${d.previousOutreach.suppressed ? ' · suppressed: ' + E(d.previousOutreach.suppressed) : ''}</p>
+    <div class="two"><div><h4>✅ Verified facts</h4><ul class="facts">${li(d.verifiedFacts, (f) => `${E(f.claim)} ${/^http/.test(f.source) ? `<a href="${E(f.source)}" target="_blank" rel="noopener noreferrer">↗</a>` : '<small>(' + E(f.source) + ')</small>'}`)}</ul></div>
+      <div><h4>🔎 Inferred, not verified</h4><ul class="infer">${li(d.inferredOpportunities, (f) => `${E(f.claim)} <small>${E(f.basis)}</small>`)}</ul></div></div>
+    <p class="muted"><small>${E(d.separation)}</small></p></div>`;
+
   function prospectCard(p) {
     const b = p.score_breakdown || {};
     const dis = ['replied', 'declined', 'bounced', 'unsubscribed', 'duplicate', 'rejected', 'won', 'lost'].includes(p.status);
-    return `<article class="lead"><div class="sectionhead"><h3>${E(p.company)}</h3>${pill(p.status, dis)} ${pill(p.score + '/100')}</div>
+    const trackLabel = p.track === 'inferred' ? `Inferred need ${p.inferred_score}/100` : p.track === 'recovery' ? `Recovered ${p.score}/100` : `Explicit intent ${p.intent_score}/100`;
+    const modeLabel = { explicit: 'Explicit request', problem: 'Problem-based', opportunity: 'Business opportunity', partnership: 'Partnership', trigger: 'Business trigger', recovery: 'Recovered' }[p.discovery_mode] || p.discovery_mode;
+    return `<article class="lead"><div class="sectionhead"><h3>${E(p.company)}</h3><span>${pill(modeLabel, p.track !== 'explicit')} ${pill(p.status, dis)} ${pill(trackLabel, p.track !== 'explicit')}</span></div>
       <div class="scorebar"><i style="width:${p.score}%"></i></div>
       <p class="tag">${p.offer_name ? 'Offer: <b>' + E(p.offer_name) + '</b> · ' : ''}${E(p.segment || 'segment unknown')} · ${E(p.country || 'country unknown')} · availability: ${E((p.availability || '').replace('_', ' '))} · dated ${E(p.published_at || 'unknown')}${p.priority_score !== p.score ? ' · priority ' + p.priority_score : ''}</p>
       ${(p.offer_match || []).length > 1 ? `<p class="tag">Also matches: ${p.offer_match.filter((m) => m.name !== p.offer_name).map((m) => E(m.name) + ' (' + m.score + ')').join(', ')}</p>` : ''}
       <p>${E((p.evidence || '').slice(0, 260))}</p>
-      <p><a href="${E(p.source_url)}" target="_blank" rel="noopener noreferrer">Original source ↗</a> ${p.contact_email ? `· contact <b>${E(p.contact_email)}</b> (<a href="${E(p.contact_source_url)}" target="_blank" rel="noopener noreferrer">where found ↗</a>)` : '· no verified contact yet'}</p>
+      <p>${/^https?:/.test(p.source_url) ? `<a href="${E(p.source_url)}" target="_blank" rel="noopener noreferrer">Original source ↗</a>` : '<span>Source: ' + E(p.source_url) + '</span>'} ${p.contact_email ? `· contact <b>${E(p.contact_email)}</b> (<a href="${E(p.contact_source_url)}" target="_blank" rel="noopener noreferrer">where found ↗</a>)` : '· no verified contact yet'}</p>
       <details><summary>Verified facts, assumptions and score</summary>
         <p><b>Verified from source</b></p>${(p.facts || []).map((f) => `<div class="listrow">${E(f.claim)} <a href="${E(f.source)}" target="_blank" rel="noopener noreferrer">↗</a></div>`).join('')}
         <p><b>Assumptions (not verified)</b></p>${(p.assumptions || []).map((f) => `<div class="listrow">${E(f.claim)} <small>${E(f.basis)}</small></div>`).join('')}
         <p><b>Score</b></p>${Object.entries(b).map(([k, v]) => `<div class="listrow">${E(k)}: ${v.points}/${v.max} <small>${E(v.why)}</small></div>`).join('')}
         ${p.review_note ? `<p class="notice">${E(p.review_note)}</p>` : ''}${p.analysis ? `<p><b>Assistant view</b> (${E(p.analysis.by)}): ${E((p.analysis.problems || []).join('; '))}. Offer: ${E(p.analysis.offer)}</p>` : ''}</details>
       <div id="rec${p.id}"></div>
-      <div class="actions">${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
+      <div class="actions">${btn('Dossier', 'dossier', p.id, 'primary')}${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
   }
 
   document.addEventListener('click', async (e) => {
@@ -164,20 +217,40 @@ window.Platform = (() => {
       if (a === 'sub') { sub = id; return autopilot(); }
       if (a === 'pause') { await call('/api/control/pause', 'POST', { paused: id === '1' }); return autopilot(); }
       if (a === 'runnow') { notify('Running…'); const r = await call('/api/control/run-now', 'POST', {}); notify(`Sent ${r.report.sent}, blocked ${r.report.blocked}${r.report.syncError ? '. Sync failed: ' + r.report.syncError : ''}`); return autopilot(); }
+      if (a === 'pfilter') { pf = id; return autopilot(); }
+      if (a === 'dossier') { const box = q('rec' + id); if (box.innerHTML) { box.innerHTML = ''; return; } box.innerHTML = '<p class="muted">Loading…</p>'; box.innerHTML = dossierHtml(await call(`/api/prospects/${id}/dossier`)); return; }
+      if (a === 'openConvo') return window.Platform.openConversation(Number(id));
+      if (a === 'recoveryScan') {
+        q('recOut').innerHTML = '<p class="muted">Scanning your Zoho history…</p>';
+        try { const r = await call('/api/recovery/run', 'POST', {}); q('recOut').innerHTML = `<div class="listrow">Scanned ${r.scanned.inbox} Inbox and ${r.scanned.sent} Sent messages (${r.analysed} analysed, back to ${E(r.oldestSeen || 'n/a')}). ${r.candidates.length} opportunities, ${r.created} new prospects, ${r.updated} existing updated, ${r.stopped} contacts protected.<br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}. ${r.complete.inbox && r.complete.sent ? 'Reached the start of your mailbox.' : 'Scan again to go further back.'}</small></div>`; setTimeout(autopilot, 1200); }
+        catch (er) { q('recOut').innerHTML = `<p class="notice" role="alert">${E(er.message)}</p>`; }
+        return;
+      }
+      if (a === 'recoveryDraft') { await call(`/api/prospects/${id}/recovery-draft`, 'POST', {}); notify('Follow-up saved for your approval in Conversations. Nothing was sent.'); return window.Platform.openConversation(Number(id)); }
       if (a === 'discover') {
-        busy = 'disc'; q('discOut').innerHTML = '<p class="muted">Searching…</p>';
+        const modes = chosenModes(); if (!modes.length) { q('discOut').innerHTML = '<p class="notice" role="alert">No discovery mode is selected. Tick at least one mode above.</p>'; return; }
+        busy = 'disc'; q('discOut').innerHTML = '<p class="muted">Working…</p>';
         try {
-          const r = await call('/api/discovery/run', 'POST', pickValues());
-          q('discOut').innerHTML = `<div class="listrow">Used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects, ${r.merged} merged into existing businesses. ${r.stoppedEarly ? '<b>' + E(r.stoppedEarly) + '</b>' : ''}<br>
-            ${r.offers.map((o) => `<small><b>${E(o.name)}</b>: ${o.credits} searches${o.prioritized ? ' (prioritised)' : ''}, ${o.created} new prospects</small>`).join('<br>')}
-            <br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}</small></div>`;
-        }
-        finally { busy = ''; }
+          const web = modes.filter((m) => m !== 'recovery'); let html = '';
+          if (web.length) {
+            const r = await call('/api/discovery/run', 'POST', { ...pickValues(), modes: modes });
+            html += `<div class="listrow"><b>Web discovery:</b> used ${r.creditsUsed} credits (${r.creditsToday}/${r.creditLimit} today). ${r.resultsSeen} results, ${r.created} new prospects, ${r.merged} merged into existing businesses${r.upgraded ? ', ' + r.upgraded + ' upgraded to explicit intent' : ''}.
+              ${r.error ? `<div class="notice" role="alert"><b>${E(r.error.message)}</b><br>${E(r.error.fix)}</div>` : ''}
+              ${r.modes.map((m) => `<br><small><b>${E(m.label)}</b> (${E(m.track)}): ${m.credits} searches, ${m.created} new prospects</small>`).join('')}
+              <br><small>Skipped: ${E(Object.entries(r.skipped).map(([k, v]) => `${k} ${v}`).join(', ') || 'none')}</small></div>`;
+          }
+          if (modes.includes('recovery')) {
+            try { const r = await call('/api/recovery/run', 'POST', {}); html += `<div class="listrow"><b>Opportunity recovery:</b> ${r.candidates.length} opportunities found in ${r.analysed} messages, ${r.created} new prospects. No credits used.</div>`; }
+            catch (er) { html += `<div class="notice" role="alert"><b>Opportunity recovery could not run:</b> ${E(er.message)}</div>`; }
+          }
+          q('discOut').innerHTML = html;
+        } catch (er) { q('discOut').innerHTML = `<div class="notice" role="alert"><b>Discovery did not run:</b> ${E(er.message)}</div>`; }
+        finally { busy = ''; refreshReadiness(); }
         return;
       }
       if (a === 'planPreview') {
-        const r = await call('/api/discovery/preview', 'POST', pickValues());
-        q('discOut').innerHTML = !r.usingOffers ? `<p class="notice">${E(r.note)}</p>` : `<div class="listrow"><b>Planned: ${r.credits} search(es), no credits used yet.</b><br>${r.offers.map((o) => `<small><b>${E(o.name)}</b> (${o.credits}${o.prioritized ? ', prioritised' : ''}): ${o.queries.map(E).join(' | ')}</small>`).join('<br>')}</div>`; return;
+        const r = await call('/api/discovery/preview', 'POST', { ...pickValues(), modes: chosenModes().filter((m) => m !== 'recovery') });
+        q('discOut').innerHTML = !r.usingOffers || !r.modes.length ? `<p class="notice">${E(r.note || 'Nothing to plan.')}</p>` : `<div class="listrow"><b>Planned: ${r.credits} search(es), no credits used yet.</b>${r.modes.map((m) => `<br><b>${E(m.label)}</b> (${m.credits})${m.offers.map((o) => `<br><small><b>${E(o.name)}</b>${o.prioritized ? ' (prioritised)' : ''}${o.discussions ? ' (public discussions)' : ''}${m.mode === 'trigger' ? ' (news)' : ''}: ${o.queries.map(E).join(' | ')}</small>`).join('')}`).join('')}</div>`; return;
       }
       if (a === 'recommend') { const box = q('rec' + id); if (box.innerHTML) { box.innerHTML = ''; return; } box.innerHTML = '<p class="muted">Loading…</p>'; box.innerHTML = recHtml(await call(`/api/prospects/${id}/recommendation`)); return; }
       if (a === 'researchBatch') { const ps = (await call('/api/prospects?status=discovered')).prospects.slice(0, 4); let n = 0; for (const p of ps) { try { await call(`/api/prospects/${p.id}/research`, 'POST', {}); n++; } catch (er) { notify(er.message); } } notify(`Researched ${n} prospects`); sub = 'Prospects'; return autopilot(); }

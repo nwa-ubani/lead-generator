@@ -214,11 +214,11 @@ export interface MailItem {
   id: string; folder: 'inbox' | 'sent'; from: string; to: string; subject: string; snippet: string; threadId: string; at: number;
 }
 
-export async function listMessages(env: Env, folder: 'inbox' | 'sent', limit = 50): Promise<MailItem[]> {
+export async function listMessages(env: Env, folder: 'inbox' | 'sent', limit = 50, start = 1, folders?: { inbox: string; sent: string }): Promise<MailItem[]> {
   const id = await accountId(env);
-  const f = await getFolders(env);
+  const f = folders ?? (await getFolders(env));
   const folderId = folder === 'inbox' ? f.inbox : f.sent;
-  const qs = new URLSearchParams({ folderId, start: '1', limit: String(limit), sortBy: 'date', sortorder: 'false', includeto: 'true' });
+  const qs = new URLSearchParams({ folderId, start: String(start), limit: String(Math.min(200, limit)), sortBy: 'date', sortorder: 'false', includeto: 'true' });
   const body = await zfetch(env, `/api/accounts/${id}/messages/view?${qs}`);
   const list: any[] = Array.isArray(body.data) ? body.data : [];
   return list.map((m) => {

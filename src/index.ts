@@ -5,7 +5,10 @@ import { getSetting, invalidateSettings, publicSettings, setSetting, deleteSetti
 import * as zoho from './zoho.ts';
 import { testTavily, creditsUsedToday, dailyLimit } from './tavily.ts';
 import { testAi, assist, aiConfig, aiReady, listModels } from './ai.ts';
-import { enrichProspect, getProfile, runDiscovery, previewDiscovery } from './discovery.ts';
+import { enrichProspect, getProfile, runDiscovery, previewDiscovery, discoveryReadiness, selectedModes } from './discovery.ts';
+import { dossier } from './dossier.ts';
+import { runRecovery, draftRecoveryFollowup } from './recovery.ts';
+import { MODES, MODE_LIST } from './modes-core.ts';
 import * as offersApi from './offers.ts';
 import { offerReadiness, matchOffers, parseMoney, budgetFit, priorityScore, type Strategy } from './offers-core.ts';
 import { recommend, recommendationText } from './recommend.ts';
@@ -209,6 +212,20 @@ async function route(req: Request, env: Env): Promise<Response> {
   // Discovery and prospects
   if (path === '/api/discovery/run' && method === 'POST') return json(await runDiscovery(env, discoveryOpts(body)));
   if (path === '/api/discovery/preview' && method === 'POST') return json(await previewDiscovery(env, discoveryOpts(body)));
+  if (path === '/api/discovery/readiness' && method === 'GET') {
+    const m = url.searchParams.get('modes');
+    return json({ ...(await discoveryReadiness(env, m === null ? undefined : m.split(',').filter(Boolean))), modeInfo: MODE_LIST.map((k) => ({ id: k, ...MODES[k] })) });
+  }
+  if (path === '/api/recovery/run' && method === 'POST') return json(await runRecovery(env, { pages: body.pages ? bounded(body.pages, 1, 3, 2) : undefined }));
+  if (path === '/api/recovery' && method === 'GET') {
+    const rows = (await env.DB.prepare("SELECT id, company, contact_email, status, score, mode_data, published_at FROM prospects WHERE track='recovery' ORDER BY score DESC, id DESC LIMIT 100").all<any>()).results;
+    const last = await getState(env, 'recovery_last_run');
+    return json({ items: rows.map((r) => ({ id: r.id, company: r.company, email: r.contact_email, status: r.status, score: r.score, recovery: JSON.parse(r.mode_data || '{}').recovery ?? null })), lastRun: last ? { ...JSON.parse(last.v), recordedAt: last.at } : null, cursor: { inbox: Number((await getState(env, 'hist_inbox'))?.v ?? 1), sent: Number((await getState(env, 'hist_sent'))?.v ?? 1) } });
+  }
+  n = id(/^\/api\/prospects\/(\d+)\/recovery-draft$/);
+  if (n && method === 'POST') return json(await draftRecoveryFollowup(env, n), 201);
+  n = id(/^\/api\/prospects\/(\d+)\/dossier$/);
+  if (n && method === 'GET') return json(await dossier(env, n));
   if (path === '/api/offers' && method === 'GET') return json(await offersOverview(env));
   if (path === '/api/offers' && method === 'POST') return json({ id: await offersApi.createOffer(env, body) }, 201);
   if (path === '/api/offers/seed-grownownow' && method === 'POST') return json(await offersApi.seedGrowNowNow(env), 201);
@@ -339,6 +356,7 @@ async function saveSettings(env: Env, body: Record<string, any>) {
       case 'daily_initial_limit': await setSetting(env, k, String(Math.min(bounded(env.PILOT_MAX_INITIAL_PER_DAY, 1, 100, 5), bounded(v, 0, 100, 5)))); break;
       case 'tavily_daily_limit': await setSetting(env, k, String(Math.min(bounded(env.TAVILY_DAILY_HARD_CAP, 1, 1000, 20), bounded(v, 0, 1000, 20)))); break;
       case 'auto_discovery': await setSetting(env, k, v === '1' ? '1' : '0'); break;
+      case 'discovery_modes': { let arr: unknown; try { arr = JSON.parse(v); } catch { arr = null; } if (!Array.isArray(arr) || !arr.every((x) => MODE_LIST.includes(x as any))) throw new HttpError(400, 'Discovery modes must be a list of: ' + MODE_LIST.join(', ')); await setSetting(env, k, JSON.stringify(arr)); break; }
       case 'discovery_strategy': await setSetting(env, k, ['balanced', 'immediate_cash', 'long_term'].includes(v) ? v : 'balanced'); break;
       default:
         if (v === '' && SECRET_KEYS.has(k)) await deleteSetting(env, k); else await setSetting(env, k, v.slice(0, 2000));
@@ -373,14 +391,16 @@ async function dashboard(env: Env) {
 }
 
 async function listProspects(env: Env, url: URL) {
-  const st = url.searchParams.get('status');
-  const base = 'SELECT p.*, COALESCE(o.name,\'\') offer_name FROM prospects p LEFT JOIN offers o ON o.id=p.offer_id';
-  const rows = (st
-    ? await env.DB.prepare(base + ' WHERE p.status=? ORDER BY p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300').bind(st).all<any>()
-    : await env.DB.prepare(base + ' ORDER BY p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300').all<any>()).results;
-  return { prospects: rows.map(shape) };
+  const st = url.searchParams.get('status'), track = url.searchParams.get('track'), mode = url.searchParams.get('mode');
+  const where: string[] = [], args: any[] = [];
+  if (st) { where.push('p.status=?'); args.push(st); }
+  if (track && ['explicit', 'inferred', 'recovery'].includes(track)) { where.push('p.track=?'); args.push(track); }
+  if (mode && (MODE_LIST as string[]).includes(mode)) { where.push('p.discovery_mode=?'); args.push(mode); }
+  const sql = 'SELECT p.*, o.name offer_name FROM prospects p LEFT JOIN offers o ON o.id=p.offer_id' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY (p.track=\'explicit\') DESC, p.priority_score DESC, p.score DESC, p.id DESC LIMIT 300';
+  const rows = (await env.DB.prepare(sql).bind(...args).all<any>()).results;
+  return { prospects: rows.map((r) => shape({ ...r, offer_name: r.offer_name ?? '' })) };
 }
-const shape = (p: any) => ({ ...p, offer_match: JSON.parse(p.offer_match || '[]'), intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null });
+const shape = (p: any) => ({ ...p, mode_data: JSON.parse(p.mode_data || '{}'), offer_match: JSON.parse(p.offer_match || '[]'), intent_signals: JSON.parse(p.intent_signals), facts: JSON.parse(p.facts), assumptions: JSON.parse(p.assumptions), score_breakdown: JSON.parse(p.score_breakdown), other_channels: JSON.parse(p.other_channels), analysis: p.analysis ? JSON.parse(p.analysis) : null });
 
 async function getProspect(env: Env, id: number) {
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(id).first<any>();
@@ -421,10 +441,10 @@ async function addProspect(env: Env, d: Record<string, any>) {
   const prio = priorityScore(sc.total, signals.map((s) => s.type), !!bud.amount, offer, strategy, evidence, av.value);
   const facts = [{ claim: 'Added manually from ' + source, source }, ...(email ? [{ claim: `Contact ${email} published at ${contactSrc}`, source: contactSrc }] : [])];
   const r = await env.DB.prepare(
-    `INSERT INTO prospects(company,domain,contact_name,contact_role,contact_email,contact_source_url,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO prospects(company,domain,contact_name,contact_role,contact_email,contact_source_url,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score,intent_score)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).bind(company, domainOf(contactSrc || source), str(d.contact_name, 120), str(d.contact_role, 80), email, contactSrc, source, str(d.source_title, 200) || company, date.date, evidence, JSON.stringify(signals), JSON.stringify(facts),
-    JSON.stringify([{ claim: 'Availability: ' + av.value, basis: av.basis }]), av.value, country, timezoneFor(country, tz), segment, sc.total, JSON.stringify(sc.breakdown), email ? 'qualified' : 'needs_contact', 'manual', now(), now(), offer?.id ?? 0, JSON.stringify(ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }))), prio).run();
+    JSON.stringify([{ claim: 'Availability: ' + av.value, basis: av.basis }]), av.value, country, timezoneFor(country, tz), segment, sc.total, JSON.stringify(sc.breakdown), email ? 'qualified' : 'needs_contact', 'manual', now(), now(), offer?.id ?? 0, JSON.stringify(ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }))), prio, sc.total).run();
   return { id: r.meta.last_row_id, score: sc.total };
 }
 
@@ -540,7 +560,7 @@ function discoveryOpts(body: Record<string, any>) {
   const s = String(body.strategy ?? '');
   return {
     maxQueries: body.max_queries ? bounded(body.max_queries, 1, 20, 12) : undefined,
-    offerIds: ids(body.offer_ids), prioritizeIds: ids(body.prioritize_ids),
+    offerIds: ids(body.offer_ids), prioritizeIds: ids(body.prioritize_ids), modes: Array.isArray(body.modes) ? body.modes.map(String) : undefined,
     strategy: (['balanced', 'immediate_cash', 'long_term'].includes(s) ? s : undefined) as Strategy | undefined,
   };
 }

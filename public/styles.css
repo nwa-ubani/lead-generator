@@ -18,3 +18,8 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .rec{border:1px solid #bcd4b6;background:#f3f9f0;border-radius:12px;padding:12px 14px;margin:10px 0}
 .chip.sm{font-size:12px;padding:2px 8px;margin:2px 2px 2px 0}
 details>summary{cursor:pointer;font-weight:650;margin:6px 0}
+.dossier h4{margin:14px 0 4px;font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--green)}
+.dossier ul,.dossier ol{margin:4px 0 8px 18px;padding:0}
+.facts{border-left:3px solid #2f9e63;padding-left:10px;list-style:none;margin-left:0!important}
+.infer{border-left:3px dashed #d08a1c;padding-left:10px;list-style:none;margin-left:0!important}
+button[disabled]{opacity:.55;cursor:not-allowed}

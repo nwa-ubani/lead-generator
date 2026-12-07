@@ -79,7 +79,7 @@ export const AGGREGATORS = [
 ];
 export const isAggregator = (host: string) => AGGREGATORS.some((a) => host === a || host.endsWith('.' + a));
 
-export type SignalType = 'procurement' | 'explicit_request' | 'freelance' | 'hiring';
+export type SignalType = 'procurement' | 'explicit_request' | 'freelance' | 'hiring' | 'partnership';
 export interface Signal { type: SignalType; quote: string }
 
 const SIGNAL_PATTERNS: [SignalType, RegExp][] = [
@@ -232,7 +232,7 @@ export function scoreLead(i: ScoreInput): ScoreResult {
   b.relevance = i.offer
     ? { max: 25, points: Math.round(Math.min(100, i.offer.relevance) * 0.25), why: `Matches offer "${i.offer.name}" (${i.offer.relevance}/100)` }
     : { max: 25, points: Math.min(25, hits * 5 + (audienceHit ? 5 : 0)), why: `${hits} service term(s) matched${audienceHit ? ', target segment match' : ''}` };
-  const w: Record<SignalType, number> = { procurement: 25, explicit_request: 18, freelance: 10, hiring: 6 };
+  const w: Record<SignalType, number> = { procurement: 25, explicit_request: 18, freelance: 10, hiring: 6, partnership: 20 };
   const sig = i.signals.map((s) => w[s.type]);
   const intent = sig.length ? Math.min(25, Math.max(...sig) + (sig.length - 1) * 2) : 0;
   b.intent = { max: 25, points: intent, why: i.signals.length ? i.signals.map((s) => s.type).join(', ') : 'No buying language found' };

@@ -29,6 +29,13 @@ export function startZoho(port: number) {
     if (url.pathname === '/__control/state') return send(res, 200, { sendCalls: s.sendCalls, sent: s.sent.length, tokenCalls: s.tokenCalls });
     if (url.pathname === '/__control/set') { Object.assign(s, JSON.parse(raw)); return send(res, 200, { ok: true }); }
     if (url.pathname === '/__control/addcode') { s.validCodes.add(JSON.parse(raw).code); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/__control/add') {
+      const d = JSON.parse(raw); const id = String(s.nextId++); const t = Date.now() - (d.daysAgo ?? 0) * 86400_000 - (d.minutesAgo ?? 0) * 60_000;
+      const item = { messageId: id, folderId: d.folder === 'sent' ? '2' : '1', fromAddress: d.folder === 'sent' ? 'hello@grownownow.com' : d.from, toAddress: d.folder === 'sent' ? d.to : 'hello@grownownow.com', subject: d.subject, summary: d.summary ?? '', receivedTime: String(t), threadId: d.threadId ?? 'h-' + id };
+      (d.folder === 'sent' ? s.sent : s.inbox).push(item);
+      s.inbox.sort((a, b) => Number(b.receivedTime) - Number(a.receivedTime)); s.sent.sort((a, b) => Number(b.receivedTime) - Number(a.receivedTime));
+      return send(res, 200, { ok: true });
+    }
     if (url.pathname === '/__control/preseed-sent') {
       const d = JSON.parse(raw); const id = String(s.nextId++);
       s.sent.unshift({ messageId: id, folderId: '2', fromAddress: 'hello@grownownow.com', toAddress: d.to, subject: d.subject ?? 'Earlier outreach', summary: 'earlier', receivedTime: String(Date.now() - 20 * 86400_000), threadId: 'old-' + id });
@@ -56,7 +63,8 @@ export function startZoho(port: number) {
     if (url.pathname === `/api/accounts/${s.accountId}/folders`) return send(res, 200, { status: { code: 200 }, data: [{ folderId: '1', folderName: 'Inbox', folderType: 'Inbox' }, { folderId: '2', folderName: 'Sent', folderType: 'Sent' }] });
     if (url.pathname === `/api/accounts/${s.accountId}/messages/view`) {
       if (s.listFails) return send(res, 500, { status: { code: 500 }, data: { errorCode: 'INTERNAL' } });
-      return send(res, 200, { status: { code: 200 }, data: url.searchParams.get('folderId') === '1' ? s.inbox : s.sent });
+      const list = url.searchParams.get('folderId') === '1' ? s.inbox : s.sent; const st = Math.max(1, Number(url.searchParams.get('start') ?? 1)); const lim = Math.min(200, Number(url.searchParams.get('limit') ?? 50));
+      return send(res, 200, { status: { code: 200 }, data: list.slice(st - 1, st - 1 + lim) });
     }
     const m = url.pathname.match(new RegExp(`^/api/accounts/${s.accountId}/messages(?:/(\\d+))?$`));
     if (m && req.method === 'POST') {
@@ -75,7 +83,7 @@ export function startZoho(port: number) {
 }
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400_000).toISOString();
-export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0, extras: false };
+export const tavilyState = { calls: [] as any[], validKey: 'tvly-test-key-0000', rateLimitAfter: 0, extras: false, modeExtras: false, upgradeExtra: false };
 
 export function startTavily(port: number) {
   const s = tavilyState;
@@ -97,6 +105,39 @@ export function startTavily(port: number) {
       ] });
     }
     const lq = String(d.query).toLowerCase(); const extra: any[] = [];
+    if (/kolpay/i.test(d.query) && /official website contact/.test(d.query)) return send(res, 200, { results: [{ title: 'Kolpay | Payments', url: 'https://kolpay.example/', content: 'Kolpay payments', score: 0.8 }] });
+    if (s.modeExtras) {
+      const mk = (title: string, url: string, content: string, age: number | null) => ({ title, url, content, score: 0.7, ...(age === null ? {} : { published_date: daysAgo(age) }) });
+      if (d.include_domains?.length) {
+        return send(res, 200, { results: [
+          mk('Our open rates keep dropping, what are we doing wrong?', 'https://www.reddit.com/r/startups/comments/abc123/our_open_rates_keep_dropping/', 'We run a small SaaS company and our email open rates are low and dropping every month. Nobody clicks our onboarding emails and we are losing customers. Any advice on fixing our lifecycle emails?', 3),
+          mk('Ask HN: our startup blog gets no traffic', 'https://news.ycombinator.com/item?id=424242', 'Our startup blog gets no traffic. We publish weekly but nobody reads it and it does not bring signups. What are we doing wrong with our content?', 4),
+          mk('I cannot sleep properly', 'https://www.reddit.com/r/sleep/comments/zzz999/i_cannot_sleep/', 'I struggle with my sleep schedule and cannot figure out how to wake up early. Any advice?', 2),
+        ] });
+      }
+      if (d.topic === 'news') {
+        return send(res, 200, { results: [
+          mk('Kolpay raises $2M seed to expand payments across West Africa', 'https://techcabal.com/2026/12/kolpay-raises-seed', 'Lagos-based fintech Kolpay has raised a $2M seed round and plans to expand its payments product across West Africa next year.', 3),
+          mk('Shopzy launches new loyalty app ahead of Black Friday', 'https://techpoint.africa/shopzy-loyalty-app', 'Nigerian e-commerce brand Shopzy has launched a loyalty app for its customers.', 5),
+          mk('10 tips for founders this year', 'https://techcabal.com/2026/12/ten-tips', 'Here are ten tips for founders.', 2),
+        ] });
+      }
+      if (/white label|subcontract|join our network|agency looking|overflow|vendor onboarding/.test(lq)) {
+        return send(res, 200, { results: [
+          mk('Pixel Agency: join our network of freelance writers', 'https://pixelagency.example/freelancers', 'Pixel Agency is a digital marketing agency looking for subcontractors and white-label freelance writers to handle overflow content work. Join our freelance network. Rates by project.', 2),
+          mk('Dull Studio is hiring a full-time designer', 'https://dullstudio.example/jobs', 'Dull Studio is a design studio hiring a full-time designer.', 2),
+        ] });
+      }
+      if (/ (startup|company|business) /.test(' ' + lq + ' ') && !/(looking for|hiring|seeking|need |request|quotation|quotes|budget)/.test(lq)) {
+        return send(res, 200, { results: [
+          mk('GlowPay | Payments for creators', 'https://glowpay.example/', 'GlowPay is a fintech startup in Lagos, Nigeria helping creators get paid.', null),
+          mk('Healthyfull: meal kits delivered', 'https://healthyfull.example/', 'Healthyfull is an e-commerce meal kit company based in Lagos, Nigeria.', null),
+          mk('Perfectco | Billing software', 'https://perfectco.example/', 'Perfectco is a SaaS company building billing software.', null),
+          mk('Africa startup funding roundup', 'https://techcabal.com/2026/12/roundup', 'A roundup of startups.', 1),
+        ] });
+      }
+    }
+    if (s.upgradeExtra && /email/.test(lq)) extra.push({ title: 'GlowPay is looking for a freelance email copywriter', url: 'https://glowpay.example/careers/email-copywriter', score: 0.7, published_date: daysAgo(1), content: 'GlowPay, a fintech startup, is looking for a freelance email copywriter to improve email open rates and onboarding emails. Budget $1,500.' });
     const add = (title: string, url: string, content: string, age: number | null) => extra.push({ title, url, content, score: 0.7, ...(age === null ? {} : { published_date: daysAgo(age) }) });
     if (s.extras && /proofread|copy editor|freelance writer|content writer/.test(lq)) {
       add('ProofCo is looking for a freelance proofreader', 'https://proofco.example/careers/proofreader', 'ProofCo is looking for a freelance proofreader and copy editor to polish our fintech blog. Budget: $50 per article. Posted 2 days ago.', 2);
@@ -147,6 +188,17 @@ export function startSites(port: number) {
     if (p === '/acmesaas.example/') return page('<h1>Acme SaaS</h1>');
     if (p === '/www.linkedin.com/jobs/view/999') return page('<p>Acme SaaS is hiring a freelance writer.</p>');
     if (p === '/www.linkedin.com/jobs/view/777') return page('<p>Rankly is hiring a freelance writer.</p>');
+    if (p === '/glowpay.example/' || p === '/glowpay.example') return page('<title>GlowPay</title><h1>Pay creators</h1><p>Fast payouts.</p><a href="/contact">Contact</a>');
+    if (p === '/glowpay.example/contact') return page('<p>Contact us at hello@glowpay.example</p>');
+    if (p === '/glowpay.example/careers/email-copywriter') return page('<p>GlowPay is looking for a freelance email copywriter.</p>');
+    if (p === '/healthyfull.example/' || p === '/healthyfull.example') return page('<title>Healthyfull</title><meta name="description" content="Meal kits delivered across Lagos"><h1>Meal kits delivered</h1><p>Fresh meals planned for busy people across Lagos. We source local produce, plan weekly menus with nutritionists and deliver to your door. Choose a plan, pick your meals, and skip or pause any week. Our kitchen team prepares every box the morning it ships so ingredients arrive fresh. Customers tell us they save hours each week and eat better without the stress of planning. Delivery covers Lagos Island and the mainland with flexible time windows. Fresh meals planned for busy people across Lagos. We source local produce, plan weekly menus with nutritionists and deliver to your door. Choose a plan, pick your meals, and skip or pause any week. Our kitchen team prepares every box the morning it ships so ingredients arrive fresh. Customers tell us they save hours each week and eat better without the stress of planning. Delivery covers Lagos Island and the mainland with flexible time windows. </p><a href="/blog">Blog</a><form><input type="email" name="email"></form><footer>hello@healthyfull.example</footer>');
+    if (p === '/healthyfull.example/blog') return page('<h1>Blog</h1><article><time datetime="2023-02-10">February 10, 2023</time><h2>Spring menu</h2></article>');
+    if (p === '/perfectco.example/' || p === '/perfectco.example') return page('<title>Perfectco</title><meta name="description" content="Billing software for growing teams"><h1>Billing that scales</h1><p>Fresh meals planned for busy people across Lagos. We source local produce, plan weekly menus with nutritionists and deliver to your door. Choose a plan, pick your meals, and skip or pause any week. Our kitchen team prepares every box the morning it ships so ingredients arrive fresh. Customers tell us they save hours each week and eat better without the stress of planning. Delivery covers Lagos Island and the mainland with flexible time windows. Fresh meals planned for busy people across Lagos. We source local produce, plan weekly menus with nutritionists and deliver to your door. Choose a plan, pick your meals, and skip or pause any week. Our kitchen team prepares every box the morning it ships so ingredients arrive fresh. Customers tell us they save hours each week and eat better without the stress of planning. Delivery covers Lagos Island and the mainland with flexible time windows. </p><a href="/blog">Blog</a><form><input type="email" name="email"></form><p>hello@perfectco.example</p>');
+    if (p === '/perfectco.example/blog') return page('<h1>Blog</h1><article><time datetime="' + new Date(Date.now() - 5 * 86400_000).toISOString().slice(0, 10) + '">Recent post</time></article>');
+    if (p === '/kolpay.example/' || p === '/kolpay.example') return page('<title>Kolpay</title><meta name="description" content="Payments for West Africa"><h1>Payments</h1><p>Contact: hello@kolpay.example</p>');
+    if (p === '/techcabal.com/2026/12/kolpay-raises-seed' || p === '/techpoint.africa/shopzy-loyalty-app') return page('<p>News article.</p>');
+    if (p === '/pixelagency.example/freelancers') return page('<p>Pixel Agency freelancer network.</p>');
+    if (p === '/pixelagency.example/' || p === '/pixelagency.example/contact') return page('<p>Partners: partners@pixelagency.example</p>');
     if (p === '/rankly.example/jobs/seo') return page('<p>Rankly is looking for an SEO content writer.</p>');
     if (p === '/rankly.example/contact') return page('Say hello: hello@rankly.example');
     if (p === '/rankly.example/' || p === '/rankly.example') return page('<h1>Rankly</h1>');

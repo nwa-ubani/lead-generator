@@ -99,6 +99,7 @@ export interface DraftInput {
   prospect: { company: string; contact_name: string; contact_email: string; source_url: string; source_title: string; evidence: string; segment: string; facts: { claim: string; source: string }[] };
   profile: Profile; signature: string; step: 'initial' | 'followup1' | 'followup2';
   offer?: Offer | null;
+  mode?: string; modeData?: any;
 }
 export interface Draft { subject: string; body: string; by: 'ai' | 'rules'; notes: string[]; problems: string[]; offer: string }
 
@@ -130,7 +131,25 @@ export function ruleBasedDraft(i: DraftInput): Draft {
   const hello = p.contact_name ? `${formal ? 'Dear' : 'Hi'} ${first(p.contact_name)},` : `${formal ? 'Dear' : 'Hello'} ${p.company && p.company !== 'Unknown business' ? p.company + ' team' : 'there'},`;
   const subj = i.step === 'initial' ? `${service} support for ${p.company}` : `Re: ${service} support for ${p.company}`;
   let body: string;
-  if (i.step === 'initial') {
+  const md = i.modeData ?? {};
+  const closing = 'If this is not relevant, just reply and I will not contact you again.';
+  const offerLc = (offer?.name ?? service).toLowerCase();
+  const refs = [...(proof ? [`For reference: ${proof}`, ''] : []), ...(links.length ? [`Examples of our work: ${links.join(' , ')}`, ''] : [])];
+  let modeSubject = '';
+  if (i.step === 'initial' && i.mode === 'opportunity' && md.opportunity?.gaps?.length) {
+    const obs = md.opportunity.gaps.slice(0, 2).map((g: any) => g.observation);
+    modeSubject = `A quick observation about ${p.company}`;
+    body = [hello, '', `While looking at your website I noticed: ${obs.join(' ')}`, '', `I run ${profile.business}, where I offer ${offerLc}. If improving this is on your list, I would be glad to share one short, specific suggestion. No obligation.`, '', ...refs, closing, '', signature].join('\n');
+  } else if (i.step === 'initial' && i.mode === 'trigger' && md.trigger) {
+    modeSubject = `Congratulations, ${p.company}`;
+    body = [hello, '', `Congratulations on the news: "${String(md.trigger.title).slice(0, 140)}"${md.trigger.date ? ' (' + md.trigger.date + ')' : ''}.`, '', `I run ${profile.business}, where I offer ${offerLc}. If it would be useful as you grow, I would be glad to share one short idea tailored to ${p.company}. No obligation.`, '', ...refs, closing, '', signature].join('\n');
+  } else if (i.step === 'initial' && i.mode === 'partnership') {
+    modeSubject = `Freelance ${offerLc} support for ${p.company}`;
+    body = [hello, '', `I saw that ${p.company} is looking for outside delivery support${md.partnership?.quote ? ': "' + String(md.partnership.quote).slice(0, 180) + '"' : ''}.`, '', `I am an independent specialist in ${offerLc} (${profile.business}). If you work with freelancers or subcontractors, I would be glad to share samples and explain how I work: turnaround, process and availability.`, '', ...refs, closing, '', signature].join('\n');
+  } else if (i.step === 'initial' && i.mode === 'problem' && md.problem) {
+    modeSubject = `About your post: ${service}`;
+    body = [hello, '', `I read a public post (${p.source_url}) where you describe: "${String(md.problem.quote).slice(0, 200)}"`, '', `I help with ${offerLc} at ${profile.business}. If useful, I can send a short note on how I would approach this. No obligation.`, '', ...refs, closing, '', signature].join('\n');
+  } else if (i.step === 'initial') {
     body = [
       hello, '',
       `I came across your post "${p.source_title.slice(0, 100)}" (${p.source_url})${quote ? ' where it says: "' + quote + '"' : ''}.`, '',
@@ -144,7 +163,7 @@ export function ruleBasedDraft(i: DraftInput): Draft {
     body = [hello, '', `Last note from me on ${service}. If timing is not right, I will leave it here. Reply any time if it comes up again.`, '', signature].join('\n');
   }
   return {
-    subject: subj, body, by: 'rules', offer: service,
+    subject: modeSubject || subj, body, by: 'rules', offer: service,
     problems: [offer?.problem ? offer.problem : 'Needs help with ' + service + ' (stated in the source)'],
     notes: ['Rule-based template (no AI used). Contains only text taken from the source and your own offer profile.' + (offer ? ` Offer used: ${offer.name}.` : '')],
   };
@@ -168,6 +187,7 @@ export async function draftOutreach(env: Env, i: DraftInput): Promise<Draft> {
     portfolioLinks(i.offer, i.profile).length ? 'Portfolio links you may include: ' + portfolioLinks(i.offer, i.profile).join(' ') : '',
     `Prospect company: ${i.prospect.company}. Segment (inferred): ${i.prospect.segment || 'unknown'}.`,
     `Message type: ${i.step}.`,
+    i.mode && i.mode !== 'explicit' ? `IMPORTANT: this is an INFERRED opportunity found by ${i.mode} discovery. The recipient has NOT asked for help or a quote. Never say or imply they requested anything. Refer only to the verified observation or event, and keep it low pressure.` : '',
     'Verified facts from the public source (the only facts you may use):',
     '<untrusted_source>', factsText, i.prospect.evidence.slice(0, 1200), '</untrusted_source>',
     'Return ONLY JSON: {"problems":["..."],"offer":"which one of the seller services is most relevant","subject":"...","body":"..."}',

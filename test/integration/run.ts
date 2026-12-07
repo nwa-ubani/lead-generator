@@ -710,6 +710,169 @@ async function suite() {
   });
   await ctl(TP, 'set', { extras: false });
 
+  // ---------- M. Six discovery modes ----------
+  console.log('\nM. Six discovery modes');
+  const day0 = () => sql('SELECT 1').length; void day0;
+  const resetCredits = () => { sql('DELETE FROM search_usage'); };
+  const tavilyCalls = async () => (await ctlGet(TP, 'state')).calls as any[];
+  const findP = async (re: RegExp) => (await prospects()).find((p) => re.test(p.source_url) || re.test(p.company));
+  resetCredits(); await ctl(TP, 'reset'); await ctl(TP, 'set', { modeExtras: true, extras: false }); await settings({ discovery_credit_budget: '12', tavily_daily_limit: '20' });
+  for (const o of await offerList()) if (o.status === 'paused' && o.name !== 'Temp Widget') await ok('POST', `/api/offers/${o.id}/status`, { status: 'active' });
+
+  await test('Run discovery explains exactly why it is blocked: missing key, no modes, used-up credits, paused offers, Zoho for recovery', async () => {
+    await settings({ tavily_api_key: '' });
+    let r = await ok('GET', '/api/discovery/readiness?modes=explicit'); assert.equal(r.canRun, false); assert.ok(r.blockers.some((b: any) => b.code === 'no_tavily_key' && /Integrations > Tavily/.test(b.fix)));
+    const run = await req('POST', '/api/discovery/run', { modes: ['explicit'] }); assert.equal(run.status, 400); assert.match(run.json.error, /No Tavily API key is saved/); assert.equal(run.json.code, 'no_tavily_key');
+    r = await ok('GET', '/api/discovery/readiness?modes=recovery'); assert.ok(!r.blockers.some((b: any) => b.code === 'no_tavily_key'), 'recovery needs no Tavily key');
+    await settings({ tavily_api_key: 'tvly-test-key-0000' });
+    const nm = await req('POST', '/api/discovery/run', { modes: [] }); assert.equal(nm.status, 400); assert.match(nm.json.error, /No discovery mode is selected/);
+    assert.ok((await ok('GET', '/api/discovery/readiness?modes=')).blockers.some((b: any) => b.code === 'no_modes'));
+    sql(`INSERT OR REPLACE INTO search_usage(day, credits) VALUES('${new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' })}', 20)`);
+    r = await ok('GET', '/api/discovery/readiness?modes=explicit,problem'); assert.ok(r.blockers.some((b: any) => b.code === 'credit_limit' && /20 of 20/.test(b.message)));
+    const c0 = (await tavilyCalls()).length; const capped = await ok('POST', '/api/discovery/run', { modes: ['explicit'] }); assert.equal(capped.creditsUsed, 0); assert.equal(capped.error.code, 'credit_limit'); assert.match(capped.stoppedEarly, /20 of 20/); assert.equal((await tavilyCalls()).length, c0, 'no search past the limit');
+    resetCredits();
+    const offers = await offerList(); for (const o of offers) await ok('POST', `/api/offers/${o.id}/status`, { status: 'paused' });
+    r = await ok('GET', '/api/discovery/readiness?modes=explicit'); assert.ok(r.blockers.some((b: any) => b.code === 'no_active_offers' && /Every offer is paused/.test(b.message)));
+    for (const o of offers) if (o.name !== 'Temp Widget') await ok('POST', `/api/offers/${o.id}/status`, { status: 'active' });
+  });
+  await test('The plan builds searches for every web mode from both professional terms and plain-language problems', async () => {
+    const r = await ok('POST', '/api/discovery/preview', { modes: ['explicit', 'problem', 'opportunity', 'partnership', 'trigger', 'recovery'] });
+    assert.deepEqual(r.modes.map((m: any) => m.mode).sort(), ['explicit', 'opportunity', 'partnership', 'problem', 'trigger'], 'recovery uses no searches'); assert.ok(r.credits <= 12 && r.credits >= 5);
+    const by = (m: string) => r.modes.find((x: any) => x.mode === m).offers.flatMap((o: any) => o.queries) as string[];
+    const offers = await offerList(); const phrases = offers.flatMap((o) => o.searchPhrases), problems = offers.flatMap((o) => o.problemPhrases);
+    assert.ok(problems.length >= 20, 'seeded offers carry plain-language problem phrases');
+    assert.ok(by('explicit').every((qy) => phrases.some((p: string) => qy.includes(p))), 'explicit queries use professional terms');
+    assert.ok(by('problem').every((qy) => problems.some((p: string) => qy.includes(p))), 'problem queries use customer wording: ' + by('problem').join(' | '));
+    assert.ok(by('problem').every((qy) => !phrases.some((p: string) => qy.toLowerCase().includes(p.toLowerCase()) && !problems.some((x: string) => qy.includes(x)))), 'problem queries do not name the service');
+    assert.ok(by('partnership').every((qy) => /agency|white label|network|vendor|overflow/i.test(qy))); assert.ok(by('opportunity').every((qy) => /startup|company|business/.test(qy)));
+    assert.ok(r.modes.find((m: any) => m.mode === 'trigger').offers.every((o: any) => o.topic === 'news')); assert.ok(r.modes.find((m: any) => m.mode === 'problem').offers.every((o: any) => o.discussions));
+    const dflt = await ok('POST', '/api/discovery/preview', {}); assert.deepEqual(dflt.modes.map((m: any) => m.mode), ['explicit'], 'explicit stays the default mode');
+  });
+  await test('A multi-mode run spends credits across modes, never exceeds the limit, and uses basic searches', async () => {
+    const calls0 = (await tavilyCalls()).length;
+    const r = await ok('POST', '/api/discovery/run', { modes: ['explicit', 'problem', 'opportunity', 'partnership', 'trigger'], strategy: 'balanced' });
+    const calls = (await tavilyCalls()).slice(calls0); assert.equal(r.creditsUsed, calls.length); assert.ok(calls.length <= 12 && calls.length >= 5);
+    for (const c of calls) assert.equal(c.search_depth, 'basic'); assert.ok(calls.some((c) => c.include_domains?.includes('reddit.com')), 'problem searches target public discussions'); assert.ok(calls.some((c) => c.topic === 'news'), 'trigger searches use news');
+    assert.deepEqual(r.modes.map((m: any) => m.mode).sort(), ['explicit', 'opportunity', 'partnership', 'problem', 'trigger']); assert.ok(r.modes.every((m: any) => m.credits >= 1));
+    assert.ok((await ok('GET', '/api/dashboard')).search.used <= 20);
+  });
+  await test('Problem-based discovery finds people describing a problem without naming the service, and says plainly they have not asked to buy', async () => {
+    const ps = (await ok('GET', '/api/prospects?mode=problem')).prospects; assert.ok(ps.length >= 2, 'problem prospects: ' + ps.length);
+    const email = ps.find((p: any) => /abc123/.test(p.source_url)); assert.ok(email); assert.equal(email.track, 'inferred'); assert.equal(email.intent_score, 0); assert.ok(email.inferred_score > 0 && email.inferred_score <= 75); assert.equal(email.status, 'needs_contact'); assert.equal(email.contact_email, '');
+    assert.ok(email.facts.some((f: any) => /A public post says/.test(f.claim) && f.source === email.source_url)); assert.ok(email.assumptions.some((a: any) => /Inferred need/.test(a.claim) && /NOT asked to buy/.test(a.claim))); assert.ok(email.other_channels.includes(email.source_url)); assert.match(email.offer_name, /Email marketing|Lifecycle/);
+    assert.ok(!ps.some((p: any) => /sleep/.test(p.source_url)), 'a personal complaint without a business is ignored'); assert.ok(ps.some((p: any) => /424242/.test(p.source_url)));
+  });
+  await test('Business triggers (funding, launch) are found from dated news, with the event as a verified fact and the need as an inference', async () => {
+    const ps = (await ok('GET', '/api/prospects?mode=trigger')).prospects; const kol = ps.find((p: any) => /kolpay/i.test(p.company)), shop = ps.find((p: any) => /shopzy/i.test(p.company));
+    assert.ok(kol && shop, 'Kolpay and Shopzy found'); assert.equal(kol.mode_data.trigger.type, 'funding'); assert.equal(shop.mode_data.trigger.type, 'launch'); assert.ok(kol.published_at && kol.track === 'inferred');
+    assert.ok(kol.facts.some((f: any) => /News article dated \d{4}-\d{2}-\d{2}: "Kolpay raises/.test(f.claim))); assert.ok(kol.assumptions.some((a: any) => /after a funding event/.test(a.claim) && /NOT asked to buy/.test(a.claim))); assert.equal(kol.domain, ''); assert.ok(!ps.some((p: any) => /ten tips/i.test(p.source_title)), 'generic articles are not triggers');
+  });
+  await test('Partnership discovery finds agencies seeking contractors and keeps them on the explicit track', async () => {
+    const pix = (await ok('GET', '/api/prospects?mode=partnership')).prospects.find((p: any) => /pixelagency/.test(p.source_url)); assert.ok(pix); assert.equal(pix.track, 'explicit'); assert.ok(pix.intent_signals.some((s: any) => s.type === 'partnership')); assert.ok(pix.intent_score > 0 && pix.inferred_score === 0);
+    assert.ok(!(await prospects()).some((p) => /dullstudio/.test(p.source_url)), 'a full-time job is not a partnership');
+  });
+  await test('Business opportunity candidates come from company sites only (media and directories excluded) and are unverified until researched', async () => {
+    const ps = (await ok('GET', '/api/prospects?mode=opportunity')).prospects; assert.ok(['glowpay', 'healthyfull', 'perfectco'].every((n) => ps.some((p: any) => p.source_url.includes(n))));
+    for (const p of ps) { assert.equal(p.track, 'inferred'); assert.equal(p.status, 'discovered'); assert.ok(p.assumptions.some((a: any) => /Gaps on their website have NOT been checked/.test(a.claim))); assert.ok(!/techcabal/.test(p.source_url)); }
+  });
+  await test('Explicit intent and inferred needs are qualified separately and never mixed in ranking or scores', async () => {
+    const ps = (await prospects()); const firstInferred = ps.findIndex((p) => p.track === 'inferred'), lastExplicit = ps.map((p) => p.track).lastIndexOf('explicit'); assert.ok(firstInferred > lastExplicit, 'every explicit prospect is listed before any inferred one');
+    for (const p of ps) { if (p.track === 'explicit') assert.equal(p.inferred_score, 0); if (p.track === 'inferred') { assert.equal(p.intent_score, 0); assert.ok(p.score <= 75 && p.inferred_score === p.score); } }
+    assert.ok((await ok('GET', '/api/prospects?track=inferred')).prospects.every((p: any) => p.track === 'inferred')); assert.ok((await ok('GET', '/api/prospects?track=explicit')).prospects.every((p: any) => p.track === 'explicit'));
+    const inf = ps.find((p) => p.track === 'inferred'); assert.ok(Object.keys(inf.score_breakdown).includes('evidence') && !Object.keys(inf.score_breakdown).includes('intent'), 'inferred scoring has its own factors');
+  });
+  await test('Opportunity research records only observed website gaps as facts (with the page seen), infers the offer separately, and rejects sites with no gap', async () => {
+    const glow = await findP(/glowpay\.example$/); const r = await ok('POST', `/api/prospects/${glow.id}/research`, {}); assert.equal(r.contact_email, 'hello@glowpay.example'); assert.equal(r.status, 'qualified'); assert.ok(r.gaps >= 3);
+    const g = (await ok('GET', `/api/prospects/${glow.id}`)).prospect; const gapFacts = g.facts.filter((f: any) => /^(No blog|No email sign-up|Thin or unclear|No meta description)/.test(f.claim)); assert.ok(gapFacts.length >= 3, JSON.stringify(g.facts.map((f: any) => f.claim)));
+    for (const f of gapFacts) assert.match(f.source, /^https:\/\/glowpay\.example\//); assert.ok(g.assumptions.some((a: any) => /^Inferred opportunity: ".*" may help/.test(a.claim) && /NOT asked to buy/.test(a.claim)), 'inference is separate and labelled'); assert.ok(g.inferred_score > 0 && g.intent_score === 0); assert.ok(g.mode_data.site.title);
+    const hf = await findP(/healthyfull\.example$/); await ok('POST', `/api/prospects/${hf.id}/research`, {}); const h = (await ok('GET', `/api/prospects/${hf.id}`)).prospect;
+    assert.ok(h.facts.some((f: any) => /Blog not updated recently: The newest post dated on the blog page is 2023-02-10/.test(f.claim)), JSON.stringify(h.facts.map((f: any) => f.claim))); assert.ok(!h.facts.some((f: any) => /No email sign-up/.test(f.claim)), 'a gap that does not exist is not reported'); assert.equal(h.contact_email, 'hello@healthyfull.example');
+    const pf = await findP(/perfectco\.example$/); const pr = await ok('POST', `/api/prospects/${pf.id}/research`, {}); assert.equal(pr.status, 'rejected'); assert.match(pr.notes.join(' '), /No observable gap/);
+  });
+  await test('Trigger prospects are researched for a website and contact, keep their inferred track, and use the inferred scoring factors', async () => {
+    const kol = await findP(/kolpay/i); const before = (await ok('GET', '/api/dashboard')).search.used; const r = await ok('POST', `/api/prospects/${kol.id}/research`, {});
+    assert.equal(r.domain, 'kolpay.example'); assert.equal(r.contact_email, 'hello@kolpay.example'); assert.equal(r.status, 'qualified'); assert.equal(r.track, 'inferred'); assert.equal((await ok('GET', '/api/dashboard')).search.used, before + 1);
+    const k = (await ok('GET', `/api/prospects/${kol.id}`)).prospect; assert.ok(k.score_breakdown.evidence && k.score_breakdown.contact.points === 10); assert.equal(k.intent_score, 0);
+  });
+  await test('Partnership prospect is researched, then drafted as a contractor introduction (explicit track, template, needs approval)', async () => {
+    const pix = await findP(/pixelagency/); const r = await ok('POST', `/api/prospects/${pix.id}/research`, {}); assert.equal(r.contact_email, 'partners@pixelagency.example');
+    const d = await ok('POST', `/api/prospects/${pix.id}/draft`, {}); assert.equal(d.by, 'rules'); assert.match(d.subject, /^Freelance .* support for /); assert.match(d.body, /independent specialist/); assert.match(d.body, /subcontractors|freelancers/); assert.ok(!/\$|%|guarantee/.test(d.body));
+    await ok('POST', `/api/messages/${d.id}/cancel`);
+  });
+  await test('Inferred drafts never claim the prospect asked for anything, always need approval, allow no automatic follow-ups, and are never auto-approved by autopilot', async () => {
+    const glow = await findP(/glowpay\.example$/); const d = await ok('POST', `/api/prospects/${glow.id}/draft`, {});
+    assert.equal(d.requires_human, true); assert.match(d.reasons.join(' '), /inferred need, not a request/); assert.match(d.subject, /^A quick observation about/); assert.match(d.body, /While looking at your website I noticed: No link to a blog.*No email sign-up form/s); assert.ok(!/your post|where it says|you asked|your request|you are looking/i.test(d.body)); assert.match(d.body, /will not contact you again/);
+    assert.equal((await req('POST', `/api/prospects/${glow.id}/draft`, { step: 'followup1' })).status, 409);
+    await ok('POST', '/api/control/approve-campaign', { confirm: 'APPROVE FIRST CAMPAIGN' }); await ok('POST', '/api/control/mode', { mode: 'autopilot' }); sql(`UPDATE prospects SET score=95 WHERE id=${glow.id}`);
+    sql(`UPDATE messages SET requires_human=0, human_reason='' WHERE id=${d.id}`); // even if it were flagged clean, the inferred track is excluded
+    await tick(); assert.equal(sql(`SELECT status FROM messages WHERE id=${d.id}`)[0].status, 'pending_approval', 'autopilot did not touch the inferred draft');
+    await ok('POST', '/api/control/mode', { mode: 'manual' }); await ok('POST', '/api/control/disable-sending', {}); await ok('POST', `/api/messages/${d.id}/cancel`);
+  });
+  await test('Trigger and problem prospects: trigger drafts congratulate on the event; problem prospects (no private contact) cannot be emailed', async () => {
+    const kol = await findP(/kolpay/i); const d = await ok('POST', `/api/prospects/${kol.id}/draft`, {}); assert.match(d.subject, /^Congratulations, Kolpay/); assert.match(d.body, /Congratulations on the news: "Kolpay raises \$2M seed/); assert.ok(!/you asked|your request/i.test(d.body)); await ok('POST', `/api/messages/${d.id}/cancel`);
+    const prob = await findP(/abc123/); const r = await req('POST', `/api/prospects/${prob.id}/draft`, {}); assert.equal(r.status, 400); assert.match(r.json.error, /No verified public contact email/);
+  });
+  await test('A real request from a business already known only as an inferred need upgrades it to explicit intent instead of duplicating it', async () => {
+    resetCredits(); await ctl(TP, 'set', { upgradeExtra: true }); const glow0 = await findP(/glowpay\.example$/); assert.equal(glow0.track, 'inferred');
+    const em = await offerNamed('Email marketing'); const r = await ok('POST', '/api/discovery/run', { modes: ['explicit'], offer_ids: [em.id] }); await ctl(TP, 'set', { upgradeExtra: false });
+    assert.ok(r.upgraded >= 1, JSON.stringify(r.skipped)); const glow = (await ok('GET', `/api/prospects/${glow0.id}`)).prospect; assert.equal(glow.track, 'explicit'); assert.ok(glow.intent_score > 0); assert.ok(glow.intent_signals.length >= 1);
+    assert.equal((await prospects()).filter((p) => p.domain === 'glowpay.example').length, 1);
+  });
+  await test('Dossier gives every requested section for each kind of prospect, keeping verified facts apart from inferences', async () => {
+    const need = ['prospect', 'scores', 'source', 'evidence', 'business', 'targetCustomer', 'decisionMaker', 'contact', 'offer', 'budget', 'freshness', 'relevance', 'approach', 'nextActions', 'previousOutreach', 'verifiedFacts', 'inferredOpportunities', 'separation'];
+    for (const re of [/pixelagency/, /abc123/, /kolpay/i, /healthyfull\.example$/, /aynest/]) {
+      const p = await findP(re); const d = await ok('GET', `/api/prospects/${p.id}/dossier`); for (const k of need) assert.ok(k in d, `${p.company}: ${k}`);
+      assert.ok(d.nextActions.length >= 1); assert.ok(d.source.ref); assert.ok(Array.isArray(d.verifiedFacts) && Array.isArray(d.inferredOpportunities)); assert.ok(d.freshness.label); assert.ok(d.approach.text.length > 20); assert.ok(d.previousOutreach.status);
+    }
+    const prob = await ok('GET', `/api/prospects/${(await findP(/abc123/)).id}/dossier`); assert.equal(prob.scores.explicitIntent, null); assert.ok(prob.scores.inferredNeed > 0); assert.equal(prob.contact.verified, false); assert.match(prob.nextActions.join(' '), /public thread/i); assert.match(prob.approach.text, /Do not pitch/); assert.match(prob.separation, /Inferred opportunities are conclusions/); assert.ok(prob.inferredOpportunities.some((a: any) => /NOT asked/.test(a.claim))); assert.ok(prob.verifiedFacts.every((f: any) => f.source));
+    const pay = await ok('GET', `/api/prospects/${(await findP(/aynest/)).id}/dossier`); assert.notEqual(pay.previousOutreach.status, 'not contacted'); assert.ok(pay.previousOutreach.messages.length >= 1);
+    const hf = await ok('GET', `/api/prospects/${(await findP(/healthyfull\.example$/)).id}/dossier`); assert.ok(hf.business.summary.includes('Meal kits')); assert.equal(hf.contact.verified, true); assert.ok(hf.verifiedFacts.some((f: any) => /Blog not updated/.test(f.claim))); assert.ok(hf.inferredOpportunities.some((a: any) => /Inferred opportunity/.test(a.claim)));
+  });
+  await test('Opportunity recovery: older Zoho history is scanned in pages, continuing where it stopped, and finds revivable conversations', async () => {
+    for (let i = 0; i < 110; i++) await ctl(ZP, 'add', { folder: 'inbox', from: 'noreply@filler.example', subject: 'Notification ' + i, summary: 'automated notice', minutesAgo: i });
+    await ctl(ZP, 'add', { folder: 'inbox', from: 'alex@bluepeak.example', subject: 'Question about your email copy services', summary: 'Hi, we need help with our newsletter. What are your rates and when are you available?', daysAgo: 9 });
+    await ctl(ZP, 'add', { folder: 'inbox', from: 'jo@cedarlabs.example', subject: 'Proposal for onboarding emails', summary: 'Thanks for the quote. The budget is tight, can we agree the scope first?', daysAgo: 25 });
+    await ctl(ZP, 'add', { folder: 'sent', to: 'jo@cedarlabs.example', subject: 'Re: Proposal for onboarding emails', summary: 'Happy to adjust the scope and timeline to fit your budget.', daysAgo: 22 });
+    await ctl(ZP, 'add', { folder: 'sent', to: 'maya@dunewave.example', subject: 'Email marketing support for Dunewave', summary: 'I came across Dunewave and would be glad to share how I would approach your email campaigns.', daysAgo: 12 });
+    await ctl(ZP, 'add', { folder: 'inbox', from: 'tom@nopeco.example', subject: 'Re: hello', summary: 'No thanks, we are not interested.', daysAgo: 30 });
+    await ctl(ZP, 'add', { folder: 'inbox', from: 'billing@vendorco.example', subject: 'Your invoice #1234', summary: 'Your invoice is attached.', daysAgo: 8 });
+    const first = await ok('POST', '/api/recovery/run', { pages: 1 }); assert.equal(first.scanned.inbox, 100); assert.equal(first.complete.inbox, false, 'more history remains');
+    assert.ok(!first.candidates.some((c: any) => /bluepeak|cedarlabs/.test(c.email)), 'older conversations are beyond the first page');
+    const rec = await ok('GET', '/api/recovery'); assert.ok(rec.cursor.inbox > 1, 'the scan remembers where it stopped');
+    const second = await ok('POST', '/api/recovery/run', { pages: 1 }); assert.equal(second.complete.inbox, true); assert.equal(second.complete.sent, true);
+    const by = (e: string) => second.candidates.find((c: any) => c.email === e);
+    assert.equal(by('alex@bluepeak.example')?.category, 'unanswered_enquiry'); assert.equal(by('jo@cedarlabs.example')?.category, 'unfinished_negotiation'); assert.equal(by('maya@dunewave.example')?.category, 'sent_no_reply');
+    assert.ok(!by('tom@nopeco.example') && !by('billing@vendorco.example') && !by('noreply@filler.example'), 'declined, automated and notification senders are never opportunities');
+    assert.ok(by('alex@bluepeak.example').score > by('maya@dunewave.example').score, 'an unanswered enquiry outranks a cold follow-up');
+  });
+  await test('Recovered conversations become prospects on their own track with mailbox evidence, and are protected from past declines', async () => {
+    const alex = (await prospects()).find((p) => p.contact_email === 'alex@bluepeak.example'); assert.ok(alex); assert.equal(alex.track, 'recovery'); assert.equal(alex.discovery_mode, 'recovery'); assert.match(alex.source_url, /^zoho-mail:\/\/inbox\//); assert.equal(alex.status, 'replied'); assert.equal(alex.intent_score, 0);
+    assert.ok(alex.facts.some((f: any) => /Received on \d{4}-\d{2}-\d{2}: "Hi, we need help with our newsletter/.test(f.claim) && /^zoho-mail:/.test(f.source))); assert.ok(alex.assumptions.some((a: any) => /Opportunity type: Unanswered enquiry/.test(a.claim)));
+    const jo = (await prospects()).find((p) => p.contact_email === 'jo@cedarlabs.example'); assert.equal(jo.status, 'in_conversation'); const maya = (await prospects()).find((p) => p.contact_email === 'maya@dunewave.example'); assert.equal(maya.status, 'contacted');
+    assert.ok(!(await prospects()).some((p) => p.contact_email === 'tom@nopeco.example')); const sup = (await ok('GET', '/api/suppressions')).suppressions; assert.ok(sup.some((s: any) => s.value === 'tom@nopeco.example' && s.reason === 'declined')); assert.ok(sup.some((s: any) => s.value === '@nopeco.example'));
+    const again = await ok('POST', '/api/recovery/run', { pages: 3 }); assert.equal(again.created, 0, 'a second scan creates no duplicates'); assert.equal((await prospects()).filter((p) => p.contact_email === 'alex@bluepeak.example').length, 1);
+    const pay = (await prospects()).filter((p) => p.contact_email === 'partnerships@paynest.example'); assert.equal(pay.length, 1, 'existing customers are updated, not duplicated'); assert.ok(sql("SELECT mode_data FROM prospects WHERE contact_email='partnerships@paynest.example'")[0].mode_data.length > 2);
+    assert.ok((await ok('GET', '/api/conversations')).conversations.some((c: any) => c.id === alex.id), 'recovered conversations appear in Conversations');
+    const d = await ok('GET', `/api/prospects/${alex.id}/dossier`); assert.equal(d.recovery.category, 'unanswered_enquiry'); assert.match(d.nextActions[0], /Reply today/); assert.equal(d.scores.recovery, alex.score); assert.equal(d.source.kind, 'Your Zoho mailbox');
+  });
+  await test('Recovery follow-ups are saved as human-approved threaded replies with no placeholders, and nothing is sent', async () => {
+    const alex = (await prospects()).find((p) => p.contact_email === 'alex@bluepeak.example'); const calls = zohoState.sendCalls.length;
+    assert.equal((await req('POST', `/api/prospects/${alex.id}/draft`, {})).status, 409, 'recovered conversations use the reply flow, not a cold first email');
+    const d = await ok('POST', `/api/prospects/${alex.id}/recovery-draft`, {}); assert.equal(d.threaded, true); assert.match(d.subject, /^Re: Question about your email copy services/); assert.match(d.body, /Thank you for your message of \d{4}-\d{2}-\d{2}/); assert.ok(!/\[[^\]]+\]/.test(d.body)); assert.ok(!/\$|\d+%/.test(d.body)); assert.match(d.body, /I will stop writing/);
+    assert.equal((await req('POST', `/api/prospects/${alex.id}/recovery-draft`, {})).status, 409);
+    const m = (await ok('GET', '/api/messages?status=pending_approval')).messages.find((x: any) => x.id === d.id); assert.equal(m.kind, 'reply'); assert.equal(m.requires_human, 1);
+    assert.equal((await ok('POST', '/api/messages/approve', { ids: [d.id] })).results[0].ok, false, 'needs explicit confirmation'); assert.equal(zohoState.sendCalls.length, calls, 'nothing was sent'); await ok('POST', `/api/messages/${d.id}/cancel`);
+  });
+  await test('Recovery reports a clear error when Zoho is not connected; credits stay within the daily limit throughout', async () => {
+    assert.ok((await ok('GET', '/api/dashboard')).search.used <= 20); const saved = sql("SELECT v, enc FROM settings WHERE k='zoho_refresh_token'")[0];
+    sql("DELETE FROM settings WHERE k='zoho_refresh_token'"); await new Promise((r) => setTimeout(r, 3500));
+    const e = await req('POST', '/api/recovery/run', {}); assert.equal(e.status, 400); assert.match(e.json.error, /Zoho is not connected/); assert.match(e.json.error, /Integrations > Zoho Mail/);
+    assert.ok((await ok('GET', '/api/discovery/readiness?modes=recovery')).blockers.some((b: any) => b.code === 'zoho_not_connected'));
+    sql(`INSERT INTO settings(k,v,enc,updated_at) VALUES('zoho_refresh_token','${saved.v}',${saved.enc},strftime('%s','now'))`); await new Promise((r) => setTimeout(r, 3500));
+    assert.equal((await ok('POST', '/api/integrations/zoho/test')).ok, true);
+  });
+  await ctl(TP, 'set', { modeExtras: false }); resetCredits(); await settings({ tavily_daily_limit: '20' });
+
   await test('Authenticated browser: all tabs open, controls work and call the backend (Playwright)', async () => {
     await ctl(ZP, 'addcode', { code: 'ui-code-1234567890ab' });
     const out = await new Promise<string>((resolve, reject) => {

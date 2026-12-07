@@ -107,6 +107,34 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     await page.click('article.lead:has-text("Offer:") >> button[data-ap="recommend"] >> nth=0'); await page.waitForSelector('.rec'); assert.match(await page.textContent('.rec'), /Pricing/); log('sales recommendation renders offer, pricing, proof and approach');
     await page.click('#tabs button[data-tab="Conversations"]'); await page.waitForSelector('.convo'); await page.click('.convo:has-text("aynest")'); await page.waitForSelector('#cvRec');
     await page.waitForFunction(() => document.getElementById('cvRec').textContent.length > 40); log('Conversations shows the sales recommendation');
+
+    // ---- Six discovery modes ----
+    await page.click('#tabs button[data-tab="Autopilot"]'); await page.waitForSelector('#modePick');
+    assert.equal(await page.locator('[data-mode]').count(), 6, 'six discovery modes are offered'); log('Autopilot lists all six discovery modes');
+    await page.waitForFunction(() => document.getElementById('readiness').textContent.length > 10);
+    for (const m of await page.$$('[data-mode]:checked')) await m.uncheck();
+    await page.waitForFunction(() => document.getElementById('runDisc').disabled);
+    assert.match(await page.textContent('#readiness'), /Run discovery is disabled/); assert.match(await page.textContent('#readiness'), /No discovery mode is selected/);
+    log('Run discovery is disabled with a visible reason when no mode is selected');
+    await page.check('[data-mode="explicit"]'); await page.waitForFunction(() => !document.getElementById('runDisc').disabled); log('selecting a mode re-enables Run discovery');
+    await page.check('[data-mode="problem"]'); await page.check('[data-mode="trigger"]'); await page.click('button[data-ap="planPreview"]');
+    await page.waitForFunction(() => /Planned/.test(document.getElementById('discOut').textContent)); const plan = await page.textContent('#discOut');
+    assert.match(plan, /Explicit buying intent/); assert.match(plan, /Problem-based intent/); assert.match(plan, /public discussions/); assert.match(plan, /\(news\)/); log('preview shows each mode with its own searches (discussions, news)');
+    await page.click('button[data-ap="sub"][data-id="Prospects"]'); await page.waitForSelector('button[data-ap="pfilter"]');
+    await page.click('button[data-ap="pfilter"][data-id="inferred"]'); await page.waitForSelector('article.lead');
+    const labels = await page.$$eval('article.lead', (els) => els.map((e) => e.textContent));
+    assert.ok(labels.length > 0 && labels.every((t) => /Inferred need \d+\/100/.test(t) && !/Explicit intent \d+/.test(t)), 'inferred filter shows inferred needs only'); log('prospect filter separates inferred needs from explicit intent');
+    await page.click('button[data-ap="pfilter"][data-id="explicit"]'); await page.waitForSelector('article.lead');
+    assert.ok(await page.$$eval('article.lead', (els) => els.every((e) => /Explicit intent \d+\/100/.test(e.textContent)))); log('explicit filter shows explicit intent only');
+    await page.click('button[data-ap="pfilter"][data-id="inferred"]'); await page.waitForSelector('article.lead'); await page.click('article.lead >> button[data-ap="dossier"] >> nth=0'); await page.waitForSelector('.dossier');
+    const dos = await page.textContent('.dossier');
+    for (const s of ['Source', 'Evidence', 'Business and product', 'Target customer and decision-maker', 'Contact channel', 'Budget evidence', 'Why this prospect is relevant', 'Recommended outreach approach', 'Suggested next action', 'Previous outreach', 'Verified facts', 'Inferred, not verified']) assert.ok(dos.includes(s), 'dossier section ' + s);
+    log('dossier shows every section with verified facts apart from inferences');
+    await page.click('button[data-ap="pfilter"][data-id="recovery"]'); await page.waitForSelector('article.lead');
+    assert.ok(await page.$$eval('article.lead', (els) => els.every((e) => /Recovered \d+\/100/.test(e.textContent)))); log('recovered conversations have their own filter');
+    await page.click('button[data-ap="sub"][data-id="Recovery"]'); await page.waitForSelector('button[data-ap="recoveryScan"]'); await page.click('button[data-ap="recoveryScan"]');
+    await page.waitForFunction(() => /Scanned \d+ Inbox/.test(document.getElementById('recOut').textContent)); await page.waitForSelector('button[data-ap="recoveryDraft"]'); log('Recovery scan runs from the UI and lists revivable conversations');
+    await page.click('#tabs button[data-tab="Offers"]'); await page.click('button[data-of="new"]'); await page.waitForSelector('#of_problemPhrases'); log('offer editor has the plain-language problem phrases field');
   }
   await b.close();
   if (errors.length) { console.log('BROWSER ERRORS\n' + errors.join('\n')); process.exit(1); }

@@ -15,7 +15,7 @@ export const WRITABLE_KEYS = new Set([
   'sender_address', 'bcc_address',
   'owner_timezone', 'daily_initial_limit', 'daily_followup_limit',
   'followup_gap_days', 'max_followups', 'send_window_start', 'send_window_end',
-  'auto_discovery', 'discovery_credit_budget', 'research_credit_budget', 'business_profile', 'email_signature', 'discovery_strategy',
+  'auto_discovery', 'discovery_credit_budget', 'research_credit_budget', 'business_profile', 'email_signature', 'discovery_strategy', 'discovery_modes',
 ]);
 
 const DEFAULTS: Record<string, string> = {
@@ -43,6 +43,7 @@ const DEFAULTS: Record<string, string> = {
   ai_model: '',
   email_signature: 'GrowNowNow\nhttps://grownownow.com/retention',
   discovery_strategy: 'balanced',
+  discovery_modes: '["explicit"]',
 };
 
 // D1 on the free plan allows ~50 queries per invocation, so settings are read in one query and cached briefly.

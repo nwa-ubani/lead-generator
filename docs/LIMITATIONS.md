@@ -40,3 +40,14 @@ Read this before the first live campaign.
 * **Capacity is informational.** Weekly capacity is shown in recommendations; the app does not track how much work you have already sold.
 * **The goal (cash or long-term) shifts search effort and ordering.** It does not change qualification scores or guarantee cash.
 * **The starter GrowNowNow offers are drafts.** Prices, proof and delivery terms are intentionally empty until you add them.
+
+## Discovery modes
+* **Inferred modes are heuristics.** Problem, opportunity and trigger prospects come from rules over search snippets and public pages. Expect false positives: that is why they are scored separately, capped at 75, and always need your approval.
+* **Problem-based discovery depends on Tavily returning discussion posts** from the sites in its list (Reddit, Hacker News, Indie Hackers, Quora and a few forums). Many posts are anonymous, so there is usually no contact; the action is a public reply.
+* **Opportunity checks read the homepage and one blog page only.** A gap such as "no email sign-up" means none was found on those pages, not that none exists anywhere. Sites that block automated access (robots.txt) or render content with JavaScript cannot be assessed and are not guessed.
+* **Trigger company names come from headlines.** Headlines that do not follow a "Company raises/launches/expands" pattern are skipped. Seasonal triggers are matched to the current month's terms.
+* **Opportunity candidates cost nothing to analyse but the research step is limited** to a few prospects per click on the free Workers plan (subrequest limit). Analyse in batches.
+* **Recovery reads Zoho message summaries, not full email bodies.** Classification (enquiry, price, decline) is keyword based on that summary and the subject. It scans up to 200 messages per folder per click and remembers where it stopped. Threads are grouped by the other person's address, not by Zoho thread id.
+* **Recovery follow-ups to your own last message** are sent as a new message, not a threaded reply, because only incoming messages are used as the reply target.
+* **Recovered conversations are never auto-sent.** Every follow-up needs your approval and live sending enabled.
+* **Tavily credit use is exact for searches, not for research.** Each web search and each "find official website" step costs one basic credit and is counted; the app stops at your daily limit. Your Tavily plan's own monthly allowance and overage setting are only visible in your Tavily dashboard.

@@ -1,6 +1,7 @@
 import type { Env } from './types.ts';
 import { getProfile } from './profile.ts';
 import { listOffers } from './offers.ts';
+import { modeApproach, type Mode } from './modes-core.ts';
 import { type Offer, approachFor, budgetFit, matchOffers, offerReadiness, parseMoney, DEAL_LABEL } from './offers-core.ts';
 import { findBudget } from './discovery-core.ts';
 import { safeProofLines } from './ai.ts';
@@ -32,7 +33,7 @@ export async function recommend(env: Env, p: any) {
     },
     delivery: offer.deliveryTime || 'Not set', capacity: offer.weeklyCapacity || 'Not set',
     proof: { lines: proofLines, urls: (offer.proofUrls.length ? offer.proofUrls : profile.portfolioUrls).slice(0, 3), missing: !proofLines.length && !offer.proofUrls.length && !profile.portfolioUrls.length },
-    approach: approachFor(signals, offer, !!p.contact_email), warnings,
+    approach: (() => { const a = approachFor(signals, offer, !!p.contact_email); const m = (p.discovery_mode || 'explicit') as Mode; return m === 'explicit' ? a : { ...a, angle: modeApproach(m, signals), channel: m === 'problem' ? 'Public thread: reply in the discussion itself. This app does not message people privately from forums.' : a.channel }; })(), warnings,
   };
 }
 

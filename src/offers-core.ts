@@ -9,7 +9,7 @@ export const DEAL_LABEL: Record<DealType, string> = { one_off: 'One-off project'
 
 export interface Offer {
   id: number; name: string; status: 'active' | 'paused'; description: string; problem: string; outcome: string; icp: string;
-  industries: string[]; decisionMakers: string[]; buyingSignals: string[]; searchPhrases: string[]; negativeKeywords: string[];
+  industries: string[]; decisionMakers: string[]; buyingSignals: string[]; searchPhrases: string[]; problemPhrases: string[]; negativeKeywords: string[];
   priceFrom: number; minDeal: number; currency: string; depositPct: number; deliveryTime: string; weeklyCapacity: string;
   proof: string; proofUrls: string[]; channel: string; exclusions: string[]; dealType: DealType; sortOrder: number;
 }
@@ -24,7 +24,7 @@ export function offerFromRow(r: any): Offer {
   return {
     id: r.id, name: r.name, status: r.status === 'paused' ? 'paused' : 'active', description: r.description, problem: r.problem, outcome: r.outcome, icp: r.icp,
     industries: parseJsonList(r.industries), decisionMakers: parseJsonList(r.decision_makers), buyingSignals: parseJsonList(r.buying_signals),
-    searchPhrases: parseJsonList(r.search_phrases), negativeKeywords: parseJsonList(r.negative_keywords), priceFrom: r.price_from, minDeal: r.min_deal,
+    searchPhrases: parseJsonList(r.search_phrases), problemPhrases: parseJsonList(r.problem_phrases ?? '[]'), negativeKeywords: parseJsonList(r.negative_keywords), priceFrom: r.price_from, minDeal: r.min_deal,
     currency: r.currency, depositPct: r.deposit_pct, deliveryTime: r.delivery_time, weeklyCapacity: r.weekly_capacity, proof: r.proof,
     proofUrls: parseJsonList(r.proof_urls), channel: r.channel, exclusions: parseJsonList(r.exclusions), dealType: (['one_off', 'retainer'].includes(r.deal_type) ? r.deal_type : 'either') as DealType, sortOrder: r.sort_order,
   };
@@ -56,7 +56,7 @@ export function validateOffer(d: Record<string, any>, existingStatus: 'active' |
   const priceFrom = money(d.priceFrom, 'Starting price'), minDeal = money(d.minDeal, 'Minimum viable deal');
   return {
     name, status, description: String(d.description ?? '').trim().slice(0, 2000), problem: String(d.problem ?? '').trim().slice(0, 1500), outcome: String(d.outcome ?? '').trim().slice(0, 1500),
-    icp: String(d.icp ?? '').trim().slice(0, 1500), industries: list(d.industries), decisionMakers: list(d.decisionMakers), buyingSignals: list(d.buyingSignals), searchPhrases,
+    icp: String(d.icp ?? '').trim().slice(0, 1500), industries: list(d.industries), decisionMakers: list(d.decisionMakers), buyingSignals: list(d.buyingSignals), searchPhrases, problemPhrases: list(d.problemPhrases, 20, 160),
     negativeKeywords: list(d.negativeKeywords), priceFrom, minDeal, currency, depositPct: Math.round(dep), deliveryTime: String(d.deliveryTime ?? '').trim().slice(0, 120),
     weeklyCapacity: String(d.weeklyCapacity ?? '').trim().slice(0, 120), proof: String(d.proof ?? '').trim().slice(0, 4000), proofUrls, channel, exclusions: list(d.exclusions), dealType: dealType as DealType,
   };
@@ -70,7 +70,9 @@ export interface OfferMatch { offerId: number; name: string; score: number; reas
 
 /** How well a piece of source text matches one offer, 0 to 100. Negative keywords and offer exclusions disqualify it. */
 export function matchOffer(text: string, offer: Offer, segment = ''): OfferMatch {
-  const t = norm(text), words = new Set(tokens(t));
+  const t = norm(text);
+  const words = new Set<string>(); for (const w of tokens(t)) { words.add(w); words.add(w.replace(/ies$/, 'y').replace(/s$/, '')); }
+  const hasWord = (w: string) => words.has(w) || words.has(w.replace(/ies$/, 'y').replace(/s$/, ''));
   const reasons: string[] = [];
   for (const n of offer.negativeKeywords) if (n && t.includes(norm(n))) return { offerId: offer.id, name: offer.name, score: 0, reasons: [], excluded: `negative keyword "${n}"` };
   for (const x of offer.exclusions) if (x && t.includes(norm(x))) return { offerId: offer.id, name: offer.name, score: 0, reasons: [], excluded: `offer exclusion "${x}"` };
@@ -80,17 +82,28 @@ export function matchOffer(text: string, offer: Offer, segment = ''): OfferMatch
     const pn = norm(p); if (!pn) continue;
     if (t.includes(pn)) { phraseScore = Math.max(phraseScore, 45); reasons.push(`phrase "${p}"`); continue; }
     const pt = tokens(pn);
-    if (pt.length) { const hit = pt.filter((w) => words.has(w)).length; if (hit / pt.length >= 0.99 && pt.length >= 2) { phraseScore = Math.max(phraseScore, 32); reasons.push(`all words of "${p}"`); } else if (hit && hit / pt.length >= 0.5) phraseScore = Math.max(phraseScore, 14); }
+    if (pt.length) { const hit = pt.filter(hasWord).length; if (hit / pt.length >= 0.99 && pt.length >= 2) { phraseScore = Math.max(phraseScore, 32); reasons.push(`all words of "${p}"`); } else if (hit && hit / pt.length >= 0.5) phraseScore = Math.max(phraseScore, 14); }
   }
   score += phraseScore;
+  // Plain-language problems: people often describe the pain without naming the service.
+  let probScore = 0;
+  for (const pp of offer.problemPhrases) {
+    const pn = norm(pp); if (!pn) continue;
+    if (t.includes(pn)) { probScore = Math.max(probScore, 40); reasons.push(`problem "${pp}"`); continue; }
+    const pt = tokens(pn).filter((w) => w.length > 3);
+    const hit = pt.filter(hasWord).length;
+    if (pt.length >= 3 && hit / pt.length >= 0.75) { probScore = Math.max(probScore, 30); reasons.push(`problem like "${pp}"`); }
+    else if (pt.length >= 3 && hit / pt.length >= 0.55) probScore = Math.max(probScore, 18);
+  }
+  score += probScore;
   let sig = 0;
   for (const s of offer.buyingSignals) if (s && t.includes(norm(s))) { sig += 12; reasons.push(`buying signal "${s}"`); }
   score += Math.min(25, sig);
   const nameTokens = tokens(offer.name).filter((w) => w.length > 3);
-  const nameHits = nameTokens.filter((w) => words.has(w)).length;
+  const nameHits = nameTokens.filter(hasWord).length;
   if (nameTokens.length && nameHits >= Math.min(2, nameTokens.length)) { score += 12; reasons.push('offer name terms'); }
   const descTokens = [...new Set(tokens(offer.description + ' ' + offer.problem).filter((w) => w.length > 5))];
-  const descHits = descTokens.filter((w) => words.has(w)).length;
+  const descHits = descTokens.filter(hasWord).length;
   score += Math.min(8, descHits * 2);
   const ind = offer.industries.find((i) => i && (t.includes(norm(i)) || (segment && norm(segment) === norm(i)) || (segment && norm(i).includes(norm(segment)))));
   if (ind) { score += 10; reasons.push(`industry ${ind}`); }
@@ -121,11 +134,11 @@ export function strategyFactor(o: Offer, strategy: Strategy): number {
 }
 
 /** Splits a credit budget across offers by weight (largest remainder). Every chosen offer gets at least 1 if the budget allows. */
-export function allocateCredits(offers: Offer[], budget: number, strategy: Strategy, prioritized: Set<number>): Map<number, number> {
+export function allocateCredits(offers: Offer[], budget: number, strategy: Strategy, prioritized: Set<number>, seed = ''): Map<number, number> {
   const out = new Map<number, number>();
   if (budget <= 0 || !offers.length) return out;
   const w = offers.map((o) => ({ o, w: strategyFactor(o, strategy) * (prioritized.has(o.id) ? 2 : 1) }));
-  w.sort((a, b) => b.w - a.w || a.o.sortOrder - b.o.sortOrder || a.o.id - b.o.id);
+  w.sort((a, b) => b.w - a.w || (seed ? hash(seed + a.o.id) - hash(seed + b.o.id) : a.o.sortOrder - b.o.sortOrder) || a.o.id - b.o.id);
   if (budget < w.length) { for (const x of w.slice(0, budget)) out.set(x.o.id, 1); return out; }
   for (const x of w) out.set(x.o.id, 1);
   let left = budget - w.length; const total = w.reduce((a, x) => a + x.w, 0);
@@ -145,6 +158,9 @@ const TEMPLATES: ((p: string, ind: string, mk: string) => string)[] = [
   (p) => `${p} "request for proposal"`,
   (p, ind) => `need ${p} contract ${ind}`,
   (p, ind) => `${ind} ${p} project budget`,
+  (p, ind) => `${ind} "looking for an agency" ${p}`,
+  (p) => `${p} "request for quotation"`,
+  (p) => `"seeking quotes" ${p}`,
 ];
 const RETAINER_TEMPLATES: ((p: string, ind: string, mk: string) => string)[] = [
   (p, ind) => `${ind} hiring ${p} retainer`,

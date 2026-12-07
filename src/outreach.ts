@@ -61,7 +61,9 @@ export async function createDraft(env: Env, prospectId: number, step: 'initial' 
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(prospectId).first<any>();
   if (!p) throw new HttpError(404, 'Prospect not found');
   if (!p.contact_email) throw new HttpError(400, 'No verified public contact email. Run research first or add one with its source.');
+  if (p.track === 'recovery') throw new HttpError(409, 'This prospect comes from your mailbox history. Use "Draft follow-up" so the message is a threaded reply that you approve.');
   if (['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate'].includes(p.status)) throw new HttpError(409, 'This prospect is ' + p.status + ' and cannot receive outreach.');
+  if (p.track === 'inferred' && step !== 'initial') throw new HttpError(409, 'Inferred opportunities get one considered first message and no automatic follow-ups.');
   if (step !== 'initial' && p.status !== 'contacted') throw new HttpError(409, 'Follow-ups are only drafted for contacted prospects who have not replied.');
   const c = await control(env);
   const profile = await getProfile(env);
@@ -82,10 +84,10 @@ export async function createDraft(env: Env, prospectId: number, step: 'initial' 
   if (!offer && offers.length) { const m = matchOffers(p.evidence, offers, p.segment)[0]; offer = m ? offers.find((o) => o.id === m.offerId) ?? null : null; }
   const draft = await draftOutreach(env, {
     prospect: { company: p.company, contact_name: p.contact_name, contact_email: p.contact_email, source_url: p.source_url, source_title: p.source_title, evidence: p.evidence, segment: p.segment, facts: JSON.parse(p.facts) },
-    profile, signature: c.signature, step, offer,
+    profile, signature: c.signature, step, offer, mode: p.discovery_mode, modeData: JSON.parse(p.mode_data || '{}'),
   });
   const allowed = p.evidence + ' ' + p.facts + ' ' + (offer?.proof ?? '') + ' ' + profile.credentials;
-  const reasons = [...sensitiveReasons(draft.body), ...unsupportedClaims(draft.body, allowed)];
+  const reasons = [...(p.track === 'inferred' ? ['inferred need, not a request: your approval is required'] : []), ...sensitiveReasons(draft.body), ...unsupportedClaims(draft.body, allowed)];
   const parent = seq > 0 ? await env.DB.prepare("SELECT id FROM messages WHERE prospect_id=? AND kind='initial' AND status='sent'").bind(prospectId).first<{ id: number }>() : null;
   if (seq > 0 && !parent) throw new HttpError(400, 'A follow-up needs a sent initial message.');
   const r = await env.DB.prepare(
@@ -262,7 +264,7 @@ async function autopilotApprove(env: Env, c: Awaited<ReturnType<typeof control>>
   let room = c.initialLimit - used.initial - scheduled;
   const cands = (await env.DB.prepare(
     `SELECT m.id FROM messages m JOIN prospects p ON p.id=m.prospect_id
-     WHERE m.status='pending_approval' AND m.drafted_by='rules' AND m.requires_human=0 AND p.score>=60 AND p.availability IN ('open','likely_open')
+     WHERE m.status='pending_approval' AND m.drafted_by='rules' AND m.requires_human=0 AND p.track='explicit' AND p.score>=60 AND p.availability IN ('open','likely_open')
        AND p.contact_email<>'' ORDER BY p.score DESC LIMIT 10`,
   ).all<any>()).results;
   for (const m of cands) {

@@ -60,13 +60,14 @@
       <p>${E(o.description.slice(0, 220))}</p>
       <p class="tag">${E(price)} · deposit ${o.depositPct}% · delivery ${E(o.deliveryTime || 'not set')} · capacity ${E(o.weeklyCapacity || 'not set')} · channel ${E(o.channel)}</p>
       <p class="tag">Searches for: ${o.searchPhrases.map((s) => `<span class="chip sm">${E(s)}</span>`).join(' ') || '<b>nothing yet</b>'}</p>
+      <p class="tag">Plain-language problems: ${(o.problemPhrases || []).map((s) => `<span class="chip sm">${E(s)}</span>`).join(' ') || 'none (the written customer problem is used)'}</p>
       <p class="tag">Prospects ${o.stats.prospects} · engaged ${o.stats.engaged} · won ${o.stats.won} · cash received ${o.stats.paid.toLocaleString('en')}</p>
       ${o.readiness.length ? `<details><summary>${o.readiness.length} thing(s) to complete</summary>${o.readiness.map((w) => `<div class="listrow">${E(w)}</div>`).join('')}</details>` : '<p class="tag">✅ Profile complete</p>'}
       <div class="actions">${btn('Edit', 'edit', o.id)}${btn(o.status === 'active' ? 'Pause' : 'Activate', 'toggle', o.id + ':' + (o.status === 'active' ? 'paused' : 'active'), o.status === 'active' ? 'secondary' : 'primary')}${btn('Delete', 'delete', o.id)}</div></article>`;
   }
 
   function openEditor(id) {
-    editing = id; const o = id ? data.offers.find((x) => x.id === id) : null; const v = o || { name: '', status: 'active', description: '', problem: '', outcome: '', icp: '', industries: [], decisionMakers: [], buyingSignals: [], searchPhrases: [], negativeKeywords: [], priceFrom: '', minDeal: '', currency: 'USD', depositPct: 50, deliveryTime: '', weeklyCapacity: '', proof: '', proofUrls: [], channel: 'Email', exclusions: [], dealType: 'either' };
+    editing = id; const o = id ? data.offers.find((x) => x.id === id) : null; const v = o || { name: '', status: 'active', description: '', problem: '', outcome: '', icp: '', industries: [], decisionMakers: [], buyingSignals: [], searchPhrases: [], problemPhrases: [], negativeKeywords: [], priceFrom: '', minDeal: '', currency: 'USD', depositPct: 50, deliveryTime: '', weeklyCapacity: '', proof: '', proofUrls: [], channel: 'Email', exclusions: [], dealType: 'either' };
     const box = q('ofEditor'); if (!box) return;
     box.innerHTML = `<form id="ofForm" class="lead" style="border-color:#77a959"><h3>${o ? 'Edit offer' : 'New offer'}</h3>
       ${field('Product or service name', 'name', v.name, 'text', 'required maxlength="120"')}
@@ -75,6 +76,7 @@
       ${area('Ideal customer profile', 'icp', v.icp, 2)}
       <div class="two">${area('Target industries (one per line)', 'industries', lines(v.industries), 4, 'Used in search queries and to score a segment match.')}${area('Target decision-makers (one per line)', 'decisionMakers', lines(v.decisionMakers), 4, 'A contact with a matching role scores higher for authority.')}</div>
       <div class="two">${area('Buying signals (one per line)', 'buyingSignals', lines(v.buyingSignals), 4, 'Phrases that show someone wants to buy this. They count as buying intent and raise the match score.')}${area('Search phrases (one per line)', 'searchPhrases', lines(v.searchPhrases), 4, 'The core of discovery: each phrase becomes live searches. Required for an active offer.')}</div>
+      ${area('Customer problems in plain language (one per line)', 'problemPhrases', lines(v.problemPhrases), 4, 'How customers describe the pain without naming your service, for example "our email open rates are low". Problem-based discovery searches public discussions for these.')}
       <div class="two">${area('Negative search keywords (one per line)', 'negativeKeywords', lines(v.negativeKeywords), 3, 'A result containing any of these is discarded for this offer.')}${area('Offer-specific exclusions (one per line)', 'exclusions', lines(v.exclusions), 3, 'Work you will not do for this offer.')}</div>
       <div class="two">${field('Starting price', 'priceFrom', v.priceFrom, 'number', 'min="0" step="0.01"', 'Shown in recommendations. Never invented: leave empty if unsure.')}${field('Minimum viable deal', 'minDeal', v.minDeal, 'number', 'min="0" step="0.01"', 'Stated budgets below this are flagged and score lower.')}
         ${select('Currency', 'currency', CUR.map((c) => [c, c]), v.currency)}${field('Deposit percentage', 'depositPct', v.depositPct, 'number', 'min="0" max="100"')}
