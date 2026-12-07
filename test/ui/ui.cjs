@@ -109,7 +109,7 @@ const SECRETS = ['client-secret-xyz', 'client-id-abc', 'tvly-test-key-0000', 'ai
     await page.waitForFunction(() => document.getElementById('cvRec').textContent.length > 40); log('Conversations shows the sales recommendation');
 
     // ---- Six discovery modes ----
-    await page.click('#tabs button[data-tab="Autopilot"]'); await page.waitForSelector('#modePick');
+    await page.click('#tabs button[data-tab="Autopilot"]'); await page.waitForSelector('button[data-ap="sub"][data-id="Overview"]'); await page.click('button[data-ap="sub"][data-id="Overview"]'); await page.waitForSelector('#modePick');
     assert.equal(await page.locator('[data-mode]').count(), 6, 'six discovery modes are offered'); log('Autopilot lists all six discovery modes');
     await page.waitForFunction(() => document.getElementById('readiness').textContent.length > 10);
     for (const m of await page.$$('[data-mode]:checked')) await m.uncheck();

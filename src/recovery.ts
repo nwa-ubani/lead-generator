@@ -62,7 +62,7 @@ export async function runRecovery(env: Env, opts: { pages?: number } = {}): Prom
 
   const offers = await listOffers(env, true);
   for (const c of candidates.slice(0, 40)) {
-    const existing = await env.DB.prepare('SELECT id, status, mode_data, facts FROM prospects WHERE lower(contact_email)=?').bind(c.email).first<any>();
+    const existing = await env.DB.prepare('SELECT id, status, mode_data, facts, track FROM prospects WHERE lower(contact_email)=?').bind(c.email).first<any>();
     const dateOf = new Date(c.lastAt * 1000).toISOString().slice(0, 10);
     const recData = { category: c.category, label: CATEGORY_LABEL[c.category], daysIdle: c.daysIdle, lastDirection: c.lastDirection, lastAt: c.lastAt, signals: c.signals, evidence: c.evidence, reason: c.reason, subject: c.subject, outboundTotal: c.outboundTotal, inboundTotal: c.inboundTotal, scannedAt: now() };
     const text = c.evidence.map((e) => e.text).join(' ') + ' ' + c.subject;
@@ -71,7 +71,13 @@ export async function runRecovery(env: Env, opts: { pages?: number } = {}): Prom
     if (existing) {
       pid = existing.id;
       const md = JSON.parse(existing.mode_data || '{}'); md.recovery = recData;
-      await env.DB.prepare('UPDATE prospects SET mode_data=?, updated_at=? WHERE id=?').bind(JSON.stringify(md), now(), pid).run();
+      if (existing.track === 'recovery') {
+        // A deeper scan can reveal more of the conversation: keep the prospect current (but never override a closed state).
+        const facts = c.evidence.map((e) => ({ claim: `${e.dir === 'in' ? 'Received' : 'You sent'} on ${new Date(e.at * 1000).toISOString().slice(0, 10)}: "${e.text}"`, source: `zoho-mail://${e.dir === 'in' ? 'inbox' : 'sent'}/${e.id}` }));
+        const assumptions = [{ claim: `Opportunity type: ${CATEGORY_LABEL[c.category]}`, basis: c.reason }, ...(ms[0] ? [{ claim: `Best matching offer: ${ms[0].name}`, basis: `Match ${ms[0].score}/100 from the conversation text` }] : [])];
+        await env.DB.prepare(`UPDATE prospects SET mode_data=?, score=?, priority_score=?, score_breakdown=?, facts=?, assumptions=?, evidence=?, published_at=?, offer_id=COALESCE(NULLIF(?,0),offer_id), status=CASE WHEN status IN ('replied','in_conversation','contacted') THEN ? ELSE status END, updated_at=? WHERE id=?`)
+          .bind(JSON.stringify(md), c.score, c.score, JSON.stringify({ recovery: { points: c.score, max: 100, why: c.reason } }), JSON.stringify(facts), JSON.stringify(assumptions), text.slice(0, 1500), dateOf, ms[0]?.offerId ?? 0, STATUS_FOR[c.category], now(), pid).run();
+      } else await env.DB.prepare('UPDATE prospects SET mode_data=?, updated_at=? WHERE id=?').bind(JSON.stringify(md), now(), pid).run();
       rep.updated++;
     } else {
       const ref = `zoho-mail://${c.lastDirection === 'in' ? 'inbox' : 'sent'}/${c.lastDirection === 'in' ? c.lastInboundId : c.lastOutboundId}`;

@@ -10,7 +10,7 @@
     "db:migrate:local": "wrangler d1 migrations apply gmnc --local",
     "db:migrate:remote": "wrangler d1 migrations apply gmnc --remote",
     "test:unit": "node --import tsx --test test/unit/*.test.ts",
-    "test:integration": "node --import tsx test/integration/run.ts",
+    "test:integration": "npm run build:assets && node --import tsx test/integration/run.ts",
     "test": "npm run typecheck && npm run test:unit && npm run test:integration",
     "deploy": "npm run build:assets && wrangler deploy"
   },

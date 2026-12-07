@@ -280,7 +280,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       const ex = byDomain.get(domain); const pend = pendingDomain.get(domain);
       if (ex || pend) {
         const incoming = matchSummary(matches);
-        if (ex && track === 'explicit' && ex.track !== 'explicit' && ['discovered', 'needs_contact', 'qualified'].includes(ex.status)) {
+        if (ex && track === 'explicit' && ex.track !== 'explicit' && ['discovered', 'needs_contact', 'qualified', 'drafted'].includes(ex.status)) {
           upgrades.push(env.DB.prepare('UPDATE prospects SET track=?, discovery_mode=?, intent_score=?, score=MAX(score,?), priority_score=MAX(priority_score,?), intent_signals=?, facts=?, updated_at=? WHERE id=?')
             .bind('explicit', mode, intent, scoreTotal, priority, JSON.stringify(signals), JSON.stringify([...JSON.parse(ex.facts || '[]'), ...facts].slice(-14)), now(), ex.id));
           report.upgraded++; skip('existing inferred prospect upgraded to explicit intent'); continue;

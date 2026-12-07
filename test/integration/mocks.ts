@@ -97,6 +97,7 @@ export function startTavily(port: number) {
     if (req.headers.authorization !== 'Bearer ' + s.validKey) return send(res, 401, { detail: { error: 'Unauthorized: missing or invalid API key.' } });
     const d = JSON.parse(raw); s.calls.push(d);
     if (s.rateLimitAfter && s.calls.length > s.rateLimitAfter) return send(res, 432, { detail: { error: 'plan limit' } });
+    if (/kolpay/i.test(d.query) && /official website contact/.test(d.query)) return send(res, 200, { results: [{ title: 'Kolpay | Payments', url: 'https://kolpay.example/', content: 'Kolpay payments', score: 0.8 }] });
     if (/rankly/i.test(d.query) && /official website contact/.test(d.query)) return send(res, 200, { results: [{ title: 'Rankly | Home', url: 'https://rankly.example/', content: 'Rankly SEO platform', score: 0.8 }] });
     if (/official website contact/.test(d.query)) {
       return send(res, 200, { results: [
@@ -105,7 +106,6 @@ export function startTavily(port: number) {
       ] });
     }
     const lq = String(d.query).toLowerCase(); const extra: any[] = [];
-    if (/kolpay/i.test(d.query) && /official website contact/.test(d.query)) return send(res, 200, { results: [{ title: 'Kolpay | Payments', url: 'https://kolpay.example/', content: 'Kolpay payments', score: 0.8 }] });
     if (s.modeExtras) {
       const mk = (title: string, url: string, content: string, age: number | null) => ({ title, url, content, score: 0.7, ...(age === null ? {} : { published_date: daysAgo(age) }) });
       if (d.include_domains?.length) {

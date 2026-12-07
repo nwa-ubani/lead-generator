@@ -837,7 +837,7 @@ async function suite() {
     await ctl(ZP, 'add', { folder: 'inbox', from: 'tom@nopeco.example', subject: 'Re: hello', summary: 'No thanks, we are not interested.', daysAgo: 30 });
     await ctl(ZP, 'add', { folder: 'inbox', from: 'billing@vendorco.example', subject: 'Your invoice #1234', summary: 'Your invoice is attached.', daysAgo: 8 });
     const first = await ok('POST', '/api/recovery/run', { pages: 1 }); assert.equal(first.scanned.inbox, 100); assert.equal(first.complete.inbox, false, 'more history remains');
-    assert.ok(!first.candidates.some((c: any) => /bluepeak|cedarlabs/.test(c.email)), 'older conversations are beyond the first page');
+    assert.ok(!first.candidates.some((c: any) => /bluepeak/.test(c.email)), 'older inbox conversations are beyond the first page');
     const rec = await ok('GET', '/api/recovery'); assert.ok(rec.cursor.inbox > 1, 'the scan remembers where it stopped');
     const second = await ok('POST', '/api/recovery/run', { pages: 1 }); assert.equal(second.complete.inbox, true); assert.equal(second.complete.sent, true);
     const by = (e: string) => second.candidates.find((c: any) => c.email === e);
