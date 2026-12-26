@@ -573,7 +573,7 @@ async function integrationStatus(env: Env) {
       accountsUrl: await getSetting(env, 'zoho_accounts_url'), mailUrl: await getSetting(env, 'zoho_mail_url'), sender, bccMasked: mask(bcc), bccSet: !!bcc,
       lastTest: await test('last_test_zoho'),
     },
-    mail: { inbox: { count: inbox.n, lastAt: inbox.t ?? 0 }, sent: { count: sent.n, lastAt: sent.t ?? 0 }, unmatchedInbox: unmatched.n, lastOkAt: sync.lastOkAt, coverageComplete: sync.coverageComplete, lastError: sync.lastError, lastErrorAt: sync.lastErrorAt },
+    mail: { testOnly: isStaging(env), inbox: { count: inbox.n, lastAt: inbox.t ?? 0 }, sent: { count: sent.n, lastAt: sent.t ?? 0 }, unmatchedInbox: unmatched.n, lastOkAt: sync.lastOkAt, coverageComplete: sync.coverageComplete, lastError: sync.lastError, lastErrorAt: sync.lastErrorAt },
     tavily: { configured: !!(await getSetting(env, 'tavily_api_key')), usedToday: await creditsUsedToday(env), dailyLimit: await dailyLimit(env), hardCap: Number(env.TAVILY_DAILY_HARD_CAP ?? 20), monthUsed, month, perRunBudget: Number(await getSetting(env, 'discovery_credit_budget')), searchDepth: 'basic', lastTest: await test('last_test_tavily') },
     ai: { provider: ai.provider, model: ai.model, keySet: !!ai.key, configured: aiReady(ai), baseUrl: ai.baseUrl, lastTest: await test('last_test_ai') },
     scheduler: { cron: 'Every 10 minutes', lastRun: lastRun ? { ...JSON.parse(lastRun.v), recordedAt: lastRun.at } : null },

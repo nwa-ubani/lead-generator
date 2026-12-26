@@ -189,3 +189,60 @@ test('Staging Worker rejects public marketplace use and cron cannot initiate wor
  assert.equal(ran,false);
  db.sqlite.close();
 });
+
+test('Staging sync queries only the new test conversation and never stores unrelated history', async () => {
+  const db=new LocalD1(), sender='staging@example.com', recipient='owner@example.test';
+  const env={DB:db as unknown as D1Database,MASTER_KEY:Buffer.alloc(32,2).toString('base64'),SETUP_TOKEN:'stage-test-token-12345',ENV_NAME:'staging',STAGING_TEST_SENDER:sender,STAGING_TEST_RECIPIENT:recipient,ALLOW_INSECURE_PROVIDER_URLS:'1'} as Env;
+  const now=Date.now(), subject='GetMyNextCustomer test email';
+  const msg=(id:string,folderId:string,fromAddress:string,toAddress:string,subject:string,at:number)=>({messageId:id,folderId,fromAddress,toAddress,subject,summary:'Synthetic message',receivedTime:String(at),threadId:'test-thread'});
+  const sent=[msg('100','2',sender,recipient,subject,now),msg('101','2',sender,recipient,subject,now-86400000),msg('102','2',sender,recipient,'Unrelated private email',now),msg('103','2',sender,'other@example.test',subject,now)];
+  const inbox=[msg('200','1',recipient,sender,'Re: '+subject,now+1000),msg('201','1','other@example.test',sender,'Re: '+subject,now),msg('202','3',recipient,sender,subject,now)];
+  let searches=0, broadCalls=0, sends=0;
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input)); const js=(data:any)=>Response.json({status:{code:200},data});
+    if(url.pathname==='/oauth/v2/token')return Response.json({access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600});
+    if(url.pathname==='/api/accounts')return js([{accountId:'1',primaryEmailAddress:sender}]);
+    if(url.pathname.endsWith('/folders'))return js([{folderId:'1',folderName:'Inbox'},{folderId:'2',folderName:'Sent'}]);
+    if(url.pathname.endsWith('/messages/view')){broadCalls++;throw Error('Broad mailbox endpoint must not be used in staging');}
+    if(url.pathname.endsWith('/messages/search')){
+      searches++;const key=url.searchParams.get('searchKey')||'';
+      assert.match(key,/subject:"GetMyNextCustomer test email"/);
+      assert.match(key,/fromDate:/);
+      const isInbox=key.includes('::in:Inbox');
+      assert.ok(key.includes('sender:'+(isInbox?recipient:sender)));
+      assert.ok(key.includes('to:'+(isInbox?sender:recipient)));
+      // Deliberately return unrelated records to verify defense in depth.
+      return js((isInbox?inbox:sent).slice(0,Number(url.searchParams.get('limit')||100)));
+    }
+    if(url.pathname.endsWith('/messages')&&init?.method==='POST'){sends++;return js({messageId:'100',threadId:'test-thread'});}
+    throw Error('Unexpected path '+url.pathname);
+  };
+  let cookie='';
+  const req=async(method:string,path:string,body?:unknown)=>{
+    const res=await worker.fetch(new Request('https://staging.example'+path,{method,headers:{'X-GMNC':'1',Cookie:cookie,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)}),env);
+    if(res.headers.get('Set-Cookie'))cookie=res.headers.get('Set-Cookie')!.split(';')[0];
+    return {status:res.status,json:await res.json() as any};
+  };
+  const ok=async(method:string,path:string,body?:unknown)=>{const r=await req(method,path,body);assert.ok(r.status<300,JSON.stringify(r));return r.json;};
+  try{
+    await ok('POST','/api/auth/setup',{email:recipient,password:'password for test only',setup_token:env.SETUP_TOKEN});
+    await ok('POST','/api/auth/login',{email:recipient,password:'password for test only'});
+    await ok('PUT','/api/settings',{sender_address:sender,zoho_client_id:'mock-client',zoho_client_secret:'mock-secret',zoho_accounts_url:'http://127.0.0.1:9201',zoho_mail_url:'http://127.0.0.1:9201'});
+    await ok('POST','/api/integrations/zoho/exchange',{code:'mock-code-123456789'});
+    assert.equal(searches,0);
+    const p=await ok('POST','/api/prospects',{company:'Synthetic QA',source_url:'https://example.com/qa',evidence:'Synthetic test only',contact_email:recipient,contact_source_url:'https://example.com/qa'});
+    await ok('POST','/api/integrations/zoho/send-test',{to:'owner'});
+    assert.equal(sends,1);
+    const synced=await ok('POST','/api/mail/sync',{});
+    assert.deepEqual([synced.inbox,synced.sent,synced.replies],[1,1,1]);
+    const evs=await ok('GET','/api/mail/events');
+    assert.deepEqual(evs.events.map((e:any)=>e.zoho_message_id).sort(),['100','200']);
+    assert.equal(evs.events.find((e:any)=>e.zoho_message_id==='200').prospect_id,p.id);
+    assert.equal((await ok('GET','/api/prospects/'+p.id)).prospect.status,'replied');
+    assert.equal((await req('POST','/api/control/approve-campaign',{confirm:'APPROVE FIRST CAMPAIGN'})).status,403);
+    assert.equal((await req('POST','/api/recovery/run',{})).status,403);
+    assert.equal(broadCalls,0);
+    assert.equal(searches,2);
+  }finally{globalThis.fetch=oldFetch;db.sqlite.close();}
+});

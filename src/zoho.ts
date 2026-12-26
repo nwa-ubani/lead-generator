@@ -1,9 +1,9 @@
 import { type Env, HttpError } from './types.ts';
 import { deleteSetting, getMany, getSetting, setSetting } from './settings.ts';
 import { now, plain } from './util.ts';
-import { assertStagingRecipient, assertStagingSender, isStaging } from './staging.ts';
+import { assertStagingRecipient, assertStagingSender, isStaging, stagingTestSearch, stagingTestMailMatches, STAGING_TEST_SUBJECT } from './staging.ts';
 
-export const ZOHO_SCOPES = 'ZohoMail.messages.ALL,ZohoMail.accounts.READ,ZohoMail.folders.READ';
+export const ZOHO_SCOPES = 'ZohoMail.messages.READ,ZohoMail.messages.CREATE,ZohoMail.accounts.READ,ZohoMail.folders.READ';
 
 const DC = '(zoho\\.(com|eu|in|com\\.au|jp|com\\.cn|sa|uk)|zohocloud\\.ca)';
 const ACCOUNTS_RE = new RegExp(`^https://accounts\\.${DC}$`);
@@ -197,6 +197,7 @@ export interface SendArgs { to: string; subject: string; content: string; replyT
  */
 export async function sendMail(env: Env, a: SendArgs): Promise<SendResult> {
   assertStagingRecipient(env, a.to);
+  if (isStaging(env) && a.subject !== STAGING_TEST_SUBJECT) throw new HttpError(403, 'Staging can send only the dedicated test message.');
   const c = await cfg(env);
   const id = await accountId(env);
   const payload: Record<string, unknown> = {
@@ -224,14 +225,27 @@ export async function listMessages(env: Env, folder: 'inbox' | 'sent', limit = 5
   const f = folders ?? (await getFolders(env));
   const folderId = folder === 'inbox' ? f.inbox : f.sent;
   const qs = new URLSearchParams({ folderId, start: String(start), limit: String(Math.min(200, limit)), sortBy: 'date', sortorder: 'false', includeto: 'true' });
-  const body = await zfetch(env, `/api/accounts/${id}/messages/view?${qs}`);
+  let cutoff = 0;
+  let body: any;
+  if (isStaging(env)) {
+    const row = await env.DB.prepare("SELECT MIN(at) at FROM audit_log WHERE event='test_email_sent'").first<{at:number|null}>();
+    // A short provider clock tolerance includes the test request preceding its audit entry.
+    // Without a test send, don't inspect any previous mailbox content.
+    if (!row?.at) return [];
+    cutoff = row.at - 120;
+    const searchKey = stagingTestSearch(env, folder, cutoff);
+    const search = new URLSearchParams({ searchKey, start: String(start), limit: String(Math.min(200, limit)), includeto: 'true', receivedTime: String(Date.now()) });
+    body = await zfetch(env, `/api/accounts/${id}/messages/search?${search}`);
+  } else {
+    body = await zfetch(env, `/api/accounts/${id}/messages/view?${qs}`);
+  }
   // An absent/malformed provider payload is not an empty mailbox. Never treat it as a successful sync.
   if (!Array.isArray(body.data)) throw new ZohoError('Zoho returned an invalid message list. Mailbox coverage is unknown.');
   const list: any[] = body.data;
   if (list.some(m => !m || !m.messageId || !(Number(m.receivedTime ?? m.sentDateInGMT ?? 0) > 0))) {
     throw new ZohoError('Zoho returned a message without an ID or timestamp. Mailbox coverage is unknown.');
   }
-  return list.map((m) => {
+  const items: MailItem[] = list.map((m) => {
     const rawTime = Number(m.receivedTime ?? m.sentDateInGMT ?? 0);
     return {
       id: String(m.messageId), folder,
@@ -240,6 +254,8 @@ export async function listMessages(env: Env, folder: 'inbox' | 'sent', limit = 5
       threadId: String(m.threadId ?? ''), at: Math.floor((rawTime > 1e12 ? rawTime : rawTime * 1000) / 1000),
     };
   }).filter((m) => m.id && m.id !== 'undefined');
+  if (!isStaging(env)) return items;
+  return items.filter(m => stagingTestMailMatches(env, folder, m, cutoff) && list.some(raw => String(raw.messageId) === m.id && String(raw.folderId) === folderId));
 }
 
 export async function testConnection(env: Env) {
@@ -261,7 +277,7 @@ export async function testConnection(env: Env) {
     done('Folders', true, 'Inbox and Sent folders found.');
     const inbox = await listMessages(env, 'inbox', 1);
     const sent = await listMessages(env, 'sent', 1);
-    done('Read access', true, `Inbox readable (${inbox.length ? 'has mail' : 'empty'}), Sent readable (${sent.length ? 'has mail' : 'empty'}).`);
+    done('Read access', true, `${isStaging(env) ? 'Test-only search: ' : ''}Inbox readable (${inbox.length ? 'has mail' : 'empty'}), Sent readable (${sent.length ? 'has mail' : 'empty'}).`);
     return { ok: steps.every((s) => s.ok), steps };
   } catch (e: any) {
     done('Failed', false, e?.message ?? String(e));

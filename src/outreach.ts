@@ -10,6 +10,7 @@ import { listOffers } from './offers.ts';
 import { matchOffers } from './offers-core.ts';
 import { businessMailDomain, hasPublishedContact } from './contact-integrity.ts';
 import { checkMailDomain, knownNoMail } from './mail-domain.ts';
+import { isStaging } from './staging.ts';
 import { isThirdPartyHost } from './classify.ts';
 
 export type Mode = 'manual' | 'batch' | 'autopilot';
@@ -19,7 +20,7 @@ export async function control(env: Env) {
   const pilotMax = bounded(env.PILOT_MAX_INITIAL_PER_DAY, 1, 100, 5);
   return {
     mode: (['manual', 'batch', 'autopilot'].includes(s.mode) ? s.mode : 'manual') as Mode,
-    paused: s.paused === '1', sendEnabled: s.send_enabled === '1', campaignApproved: s.campaign_approved === '1',
+    paused: s.paused === '1', sendEnabled: !isStaging(env) && s.send_enabled === '1', campaignApproved: !isStaging(env) && s.campaign_approved === '1',
     tz: s.owner_timezone || 'Africa/Lagos', pilotMax,
     initialLimit: Math.min(pilotMax, bounded(s.daily_initial_limit, 0, 100, pilotMax)),
     followupLimit: bounded(s.daily_followup_limit, 0, 20, 5),
@@ -206,6 +207,7 @@ export async function setPaused(env: Env, paused: boolean) {
 }
 
 export async function approveCampaign(env: Env, confirm: string) {
+  if (isStaging(env)) throw new HttpError(403, 'Live outreach is permanently disabled in this isolated staging workspace.');
   if (confirm !== 'APPROVE FIRST CAMPAIGN') throw new HttpError(400, 'Type APPROVE FIRST CAMPAIGN to confirm.');
   const sender = await getSetting(env, 'sender_address');
   if (!validEmail(sender)) throw new HttpError(400, 'Set a valid official sender address first.');

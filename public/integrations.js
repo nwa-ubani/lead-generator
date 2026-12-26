@@ -29,7 +29,7 @@
           <div class="two">${field('Sender email (official mailbox)', 'sender_address', s.sender_address, 'email')}${field('Optional BCC email (your personal copy)', 'bcc_address', s.bcc_address, 'email')}</div>
           <button class="primary" type="submit">Save credentials</button></form>
         <hr><h3>Authorize</h3>
-        <p class="muted">In the Zoho API console open your Self Client, choose <b>Generate Code</b> with scopes <code>ZohoMail.messages.ALL,ZohoMail.accounts.READ,ZohoMail.folders.READ</code> and a 10 minute duration. Paste the code and exchange it straight away. It works once.</p>
+        <p class="muted">In the Zoho API console open your Self Client, choose <b>Generate Code</b> with scopes <code>ZohoMail.messages.READ,ZohoMail.messages.CREATE,ZohoMail.accounts.READ,ZohoMail.folders.READ</code> and a 10 minute duration. Paste the code and exchange it straight away. It works once.</p>
         <form id="exchangeForm" autocomplete="off"><div class="field"><label for="ig_code">Temporary authorization code</label><input id="ig_code" name="code" type="password" autocomplete="off"></div>
           <button class="primary" type="submit">Exchange code</button></form>
         <hr><div class="actions">${btn('Test connection', 'testZoho', '', 'primary')}${btn('Sync Inbox and Sent now', 'syncNow')}
@@ -38,11 +38,12 @@
         <p class="muted">The test email goes only to your own addresses, is not outreach, and works even while live outreach is off.</p>
         <div id="zohoOut">${steps(z.lastTest)}</div>
         <h3 style="margin-top:14px">Mailbox status</h3>
+        ${m.testOnly ? '<p class="notice">Staging: only the new dedicated test conversation is queried and saved; live outreach and historical recovery are disabled.</p>' : ''}
         <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
           <div class="stat"><small>Connection</small><b style="font-size:17px">${ok(zStatus[1], zStatus[0])}</b><small>${z.accountIdKnown ? 'Mailbox account id found' : 'Account id not found yet'}</small></div>
           <div class="stat"><small>Inbox sync</small><b>${m.inbox.count}</b><small>messages stored · latest ${E(m.inbox.lastAt ? fmt(m.inbox.lastAt, tz) : 'none')}</small></div>
           <div class="stat"><small>Sent sync</small><b>${m.sent.count}</b><small>messages stored · latest ${E(m.sent.lastAt ? fmt(m.sent.lastAt, tz) : 'none')}</small></div>
-          <div class="stat"><small>Last successful sync</small><b style="font-size:17px">${E(m.lastOkAt ? fmt(m.lastOkAt, tz) : 'never')}</b><small>${m.lastError ? '<b>Error:</b> ' + E(m.lastError.slice(0, 120)) : (m.coverageComplete ? 'Mailbox coverage confirmed' : 'Mailbox coverage not confirmed; sending blocked')}</small></div>
+          <div class="stat"><small>Last successful sync</small><b style="font-size:17px">${E(m.lastOkAt ? fmt(m.lastOkAt, tz) : 'never')}</b><small>${m.lastError ? '<b>Error:</b> ' + E(m.lastError.slice(0, 120)) : (m.coverageComplete ? (m.testOnly ? 'Test conversation coverage confirmed' : 'Mailbox coverage confirmed') : 'Mailbox coverage not confirmed; sending blocked')}</small></div>
         </div>
         ${m.unmatchedInbox ? `<p class="muted">${m.unmatchedInbox} inbox message(s) are not linked to any prospect. See Conversations.</p>` : ''}</section>
 

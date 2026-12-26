@@ -10,6 +10,7 @@ import { inferSegment } from './discovery-core.ts';
 import { createReplyDraft, control } from './outreach.ts';
 import { getState, setState } from './sync.ts';
 
+import { isStaging } from './staging.ts';
 import { businessMailDomain } from './contact-integrity.ts';
 const PAGE = 100;
 const STATUS_FOR: Record<string, string> = { unanswered_enquiry: 'replied', unfinished_negotiation: 'in_conversation', interested_gone_quiet: 'in_conversation', sent_no_reply: 'contacted' };
@@ -25,6 +26,7 @@ export interface RecoveryReport {
  * then finds conversations worth reviving. Uses no Tavily credits and sends nothing.
  */
 export async function runRecovery(env: Env, opts: { pages?: number } = {}): Promise<RecoveryReport> {
+  if (isStaging(env)) throw new HttpError(403, 'Historical mailbox recovery is disabled in staging. Only the new test conversation can be synced.');
   if (!(await getSetting(env, 'zoho_refresh_token'))) throw new HttpError(400, 'Opportunity recovery reads your Zoho mailbox, and Zoho is not connected. Open Integrations > Zoho Mail, finish the authorization code exchange and run Test connection.', { code: 'zoho_not_connected' });
   const pages = Math.max(1, Math.min(3, opts.pages ?? 2));
   const folders = await getFolders(env);
