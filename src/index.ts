@@ -19,6 +19,7 @@ import { syncMailbox, syncStatus, setState, getState } from './sync.ts';
 import * as market from './marketplace.ts';
 import { constantTimeEqual } from './crypto.ts';
 import { ASSETS } from './assets.generated.ts';
+import { isStaging } from './staging.ts';
 
 const SEC_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -48,6 +49,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (isStaging(env)) return;
     ctx.waitUntil(runScheduled(env).catch((e) => console.error('scheduled failed', String(e?.message).slice(0, 200))));
   },
 } satisfies ExportedHandler<Env>;
@@ -66,7 +68,7 @@ export async function runScheduled(env: Env, source = 'cron') {
 async function runScheduledInner(env: Env) {
   const t = await out.tick(env);
   const c = await out.control(env);
-  if (!c.paused && (await getSetting(env, 'auto_discovery')) === '1' && (await getSetting(env, 'tavily_api_key'))) {
+  if (!isStaging(env) && !c.paused && (await getSetting(env, 'auto_discovery')) === '1' && (await getSetting(env, 'tavily_api_key'))) {
     const last = await env.DB.prepare('SELECT max(started_at) t FROM discovery_runs').first<any>();
     if (now() - (last?.t ?? 0) > 20 * 3600) await runDiscovery(env);
   }
@@ -121,6 +123,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if (path === '/api/status' && method === 'GET') return json(await market.status(env, !!(await currentUser(env, req))));
   if (PUBLIC_MARKET.has(path)) {
+    if (isStaging(env)) await requireUser(env, req);
     if (path === '/api/requests' && method === 'GET') return json({ results: await market.requestRows(env, str(url.searchParams.get('q'), 200)) });
     if (method === 'POST') {
       await rateLimit(env, 'market:' + path + ':' + ip(req), path === '/api/requests' ? 10 : 40, 600);

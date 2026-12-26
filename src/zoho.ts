@@ -1,6 +1,7 @@
 import { type Env, HttpError } from './types.ts';
 import { deleteSetting, getMany, getSetting, setSetting } from './settings.ts';
 import { now, plain } from './util.ts';
+import { assertStagingRecipient, assertStagingSender, isStaging } from './staging.ts';
 
 export const ZOHO_SCOPES = 'ZohoMail.messages.ALL,ZohoMail.accounts.READ,ZohoMail.folders.READ';
 
@@ -53,6 +54,7 @@ async function cfg(env: Env) {
     'zoho_client_id', 'zoho_client_secret', 'zoho_accounts_url', 'zoho_mail_url', 'zoho_refresh_token',
     'zoho_access_token', 'zoho_access_expiry', 'zoho_account_id', 'sender_address', 'bcc_address',
   ]);
+  assertStagingSender(env, s.sender_address || '');
   return {
     clientId: s.zoho_client_id, clientSecret: s.zoho_client_secret,
     accounts: cleanUrl(env, s.zoho_accounts_url || 'https://accounts.zoho.com', 'accounts'),
@@ -160,15 +162,17 @@ export async function discoverAccount(env: Env): Promise<{ accountId: string; ma
     for (const s of a.sendMailDetails ?? []) addrs.add(extractAddr(s?.fromAddress));
     for (const p of a.aliases ?? []) addrs.add(extractAddr(p));
     addrs.delete('');
-    return { accountId: String(a.accountId), addresses: [...addrs] };
+    return { accountId: String(a.accountId), addresses: [...addrs], primary: extractAddr(a.primaryEmailAddress || a.mailboxAddress || '') };
   });
-  const match = infos.find((i) => i.addresses.includes(sender));
+  const match = infos.find((i) => isStaging(env) ? i.primary === sender : i.addresses.includes(sender));
+  if (isStaging(env) && !match) throw new HttpError(403, 'The Zoho token is not for the dedicated staging mailbox.');
   const chosen = match ?? infos[0];
   await setSetting(env, 'zoho_account_id', chosen.accountId);
   return { accountId: chosen.accountId, matched: !!match, addresses: chosen.addresses };
 }
 
 async function accountId(env: Env) {
+  if (isStaging(env)) return (await discoverAccount(env)).accountId;
   let id = await getSetting(env, 'zoho_account_id');
   if (!id) id = (await discoverAccount(env)).accountId;
   return id;
@@ -192,12 +196,13 @@ export interface SendArgs { to: string; subject: string; content: string; replyT
  * Throws ZohoError with `uncertain = true` when the outcome cannot be known (timeout / 5xx after POST).
  */
 export async function sendMail(env: Env, a: SendArgs): Promise<SendResult> {
+  assertStagingRecipient(env, a.to);
   const c = await cfg(env);
   const id = await accountId(env);
   const payload: Record<string, unknown> = {
     fromAddress: c.sender, toAddress: a.to, subject: a.subject, content: a.content, mailFormat: 'plaintext', askReceipt: 'no',
   };
-  if (c.bcc && !a.noBcc) payload.bccAddress = c.bcc;
+  if (!isStaging(env) && c.bcc && !a.noBcc) payload.bccAddress = c.bcc;
   let path = `/api/accounts/${id}/messages`;
   if (a.replyToMessageId) {
     path += '/' + encodeURIComponent(a.replyToMessageId);

@@ -7,3 +7,5 @@ test/.tmp/
 test/.tmp-run.log
 .deploy-secrets.txt
 test/.tmp-run.log
+
+wrangler.staging.local.json

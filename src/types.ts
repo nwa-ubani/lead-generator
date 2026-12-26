@@ -17,6 +17,8 @@ export interface Env {
   /** Test only (needs ALLOW_INSECURE_PROVIDER_URLS=1): skip the recipient business-hours check so tests run at any time. */
   TEST_IGNORE_SEND_WINDOW?: string;
   ENV_NAME?: string;
+  STAGING_TEST_SENDER?: string;
+  STAGING_TEST_RECIPIENT?: string;
 }
 
 export type Json = Record<string, any>;

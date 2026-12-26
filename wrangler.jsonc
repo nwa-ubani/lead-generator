@@ -1,26 +1,29 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "getmynextcustomer",
+  "name": "getmynextcustomer-phase1-staging",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": {
+    "crons": []
+  },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "gmnc",
-      // Replace with the id printed by: npx wrangler d1 create gmnc
-      "database_id": "ae73c7bc-beba-4292-a1b5-5f647638d22f",
+      "database_name": "gmnc-phase1-staging",
+      "database_id": "ddcc7516-a1af-4ad2-bcdb-9ba03a39de7b",
       "migrations_dir": "migrations"
     }
   ],
-  // Mailbox sync, due-message processing and (optional) discovery run from here. Free plan allows cron triggers.
-  "workers_dev": true,
-  "preview_urls": false,
-  "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
-    "PILOT_MAX_INITIAL_PER_DAY": "5",
-    "TAVILY_DAILY_HARD_CAP": "20",
-    "ENV_NAME": "production"
+    "ENV_NAME": "staging",
+    "PILOT_MAX_INITIAL_PER_DAY": "1",
+    "TAVILY_DAILY_HARD_CAP": "3"
   },
-  "observability": { "enabled": true }
+  "observability": {
+    "enabled": true
+  }
 }

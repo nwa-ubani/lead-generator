@@ -178,3 +178,14 @@ test('Phase 1 actual Worker API: publish evidence, sync deep history, exact repl
     const funnel=await ok('GET','/api/qualification/funnel');assert.ok(Array.isArray(funnel.contactRoutes));
   } finally {globalThis.fetch=oldFetch;db.sqlite.close();}
 });
+
+test('Staging Worker rejects public marketplace use and cron cannot initiate work', async () => {
+ const db=new LocalD1();
+ const env={DB:db as unknown as D1Database,MASTER_KEY:Buffer.alloc(32,1).toString('base64'),ENV_NAME:'staging'} as Env;
+ const response=await worker.fetch(new Request('https://staging.example/api/requests'),env);
+ assert.equal(response.status,401);
+ let ran=false;
+ await worker.scheduled({} as ScheduledController,env,{waitUntil(){ran=true;}} as unknown as ExecutionContext);
+ assert.equal(ran,false);
+ db.sqlite.close();
+});
