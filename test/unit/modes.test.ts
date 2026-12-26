@@ -116,3 +116,12 @@ test('recovery follow-ups use only mailbox facts, contain no placeholders or pri
   }
   assert.equal(rc.isAutomated('noreply@x.com'), true); assert.equal(rc.isAutomated('alex@blue.example'), false); assert.equal(rc.isAutomated('team@zoho.com'), true);
 });
+
+test('one-credit partnership discovery uses contractor request language and excludes known noisy directories',()=>{
+ const p=mc.modeQueries('partnership',email,['Nigeria','International'],1,'2026-12-26',new Set(),'balanced',TODAY,['upwork.com']);
+ assert.equal(p.length,1);
+ assert.match(p[0].q,/agency "looking for" "email marketing" freelance contractor/);
+ assert.ok(p[0].excludeDomains?.includes('upwork.com'));
+ assert.ok(p[0].excludeDomains?.includes('remoterocketship.com'));
+ assert.ok(p[0].excludeDomains?.includes('jobleads.com'));
+});

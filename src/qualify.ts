@@ -11,6 +11,7 @@ import { hasPublishedContact } from './contact-integrity.ts';
 import { getSetting } from './settings.ts';
 import { creditsUsedToday, dailyLimit, today as tavilyToday } from './tavily.ts';
 import { enrichProspect, competitorDomains } from './discovery.ts';
+import { businessProspectScope } from './staging.ts';
 
 const LIVE = new Set(['discovered', 'needs_contact', 'qualified']);
 
@@ -97,23 +98,29 @@ export async function bulkSetQueue(env: Env, ids: number[], action: 'reject' | '
 export async function funnel(env: Env) {
   const q = async (sql: string, ...b: any[]) => (await env.DB.prepare(sql).bind(...b).first<any>()) ?? {};
   const raw = await q('SELECT COUNT(*) n FROM raw_results'); const rawBy = (await env.DB.prepare("SELECT decision, COUNT(*) n FROM raw_results GROUP BY decision").all<any>()).results;
-  const queues = (await env.DB.prepare("SELECT queue, COUNT(*) n FROM prospects WHERE track<>'recovery' GROUP BY queue").all<any>()).results;
-  const rejReasons = (await env.DB.prepare("SELECT reject_stage s, reject_reason r, COUNT(*) n FROM prospects WHERE queue='rejected' GROUP BY reject_stage, substr(reject_reason,1,60) ORDER BY n DESC LIMIT 12").all<any>()).results;
+  // The discovery conversion numerator must be a prospect created by a logged source, not an imported/manual/test record.
+  const scope = businessProspectScope(env, 'p');
+  const discoveryScope = `p.origin='tavily' AND p.track<>'recovery' AND (${scope.sql}) AND EXISTS (SELECT 1 FROM raw_results r WHERE r.prospect_id=p.id AND r.decision='prospect')`;
+  const qs = (sql: string) => env.DB.prepare(sql).bind(...scope.args);
+  const queues = (await qs(`SELECT p.queue, COUNT(*) n FROM prospects p WHERE ${discoveryScope} AND p.status NOT IN ('duplicate') GROUP BY p.queue`).all<any>()).results;
+  const rejReasons = (await qs(`SELECT p.reject_stage s, p.reject_reason r, COUNT(*) n FROM prospects p WHERE p.queue='rejected' AND ${discoveryScope} GROUP BY p.reject_stage, substr(p.reject_reason,1,60) ORDER BY n DESC LIMIT 12`).all<any>()).results;
   const rawRej = (await env.DB.prepare("SELECT result_class c, COUNT(*) n FROM raw_results WHERE decision IN ('rejected','source') GROUP BY result_class ORDER BY n DESC").all<any>()).results;
-  const conv = await q("SELECT COUNT(*) n FROM prospects WHERE status IN ('replied','in_conversation','quote_sent','accepted','won')");
-  const sales = await q("SELECT COUNT(*) n FROM prospects WHERE status='won'");
+  const conv = await q(`SELECT COUNT(*) n FROM prospects p WHERE p.status IN ('replied','in_conversation','quote_sent','accepted','won') AND ${discoveryScope}`,...scope.args);
+  const sales = await q(`SELECT COUNT(*) n FROM prospects p WHERE p.status='won' AND ${discoveryScope}`,...scope.args);
+  const manual = await q(`SELECT COUNT(*) n FROM prospects p WHERE p.origin<>'tavily' AND (${scope.sql})`,...scope.args);
+  const tests = await q(`SELECT COUNT(*) n FROM prospects p WHERE NOT (${scope.sql})`,...scope.args);
   const runs = await q('SELECT COALESCE(SUM(credits_used),0) c, COALESCE(SUM(research_credits),0) rc, COALESCE(SUM(results_seen),0) seen FROM discovery_runs');
   const limit = await dailyLimit(env); const used = await creditsUsedToday(env);
   const ru = await q('SELECT research_credits r FROM search_usage WHERE day=?', await tavilyToday(env));
   const reserve = bounded(await getSetting(env, 'research_reserve'), 0, 20, 8);
   const qn = (k: string) => queues.find((r: any) => r.queue === k)?.n ?? 0;
   const actionable = qn('contactable') + qn('outreach_ready');
-  const routes = (await env.DB.prepare("SELECT contact_route route, COUNT(*) n FROM prospects WHERE track<>'recovery' AND queue IN ('qualified','contactable','outreach_ready') AND status NOT IN ('duplicate','rejected') GROUP BY contact_route").all<any>()).results;
+  const routes = (await qs(`SELECT p.contact_route route, COUNT(*) n FROM prospects p WHERE ${discoveryScope} AND p.queue IN ('qualified','contactable','outreach_ready') AND p.status NOT IN ('duplicate','rejected') GROUP BY p.contact_route`).all<any>()).results;
   const manualRoutes = routes.filter(r => ['application_form','apply_via_source','contact_page','professional_profile'].includes(r.route)).reduce((n,r) => n+Number(r.n),0);
   const credits = (runs.c ?? 0) + (runs.rc ?? 0);
   return {
     stages: [
-      { key: 'raw', label: 'Unique source results per run', n: raw.n ?? 0, note: 'Repeated hits in a run are counted once; older runs may have incomplete logs.' },
+      { key: 'raw', label: 'Unique source results per run', n: raw.n ?? 0, note: 'Unique stored source URLs across runs. Older records may have incomplete logs.' },
       { key: 'rejected', label: 'Rejected', n: qn('rejected') + (rawBy.find((r: any) => r.decision === 'rejected')?.n ?? 0), note: 'Not eligible or not a buyer. Reasons shown below' },
       { key: 'research', label: 'Research candidates', n: qn('research'), note: 'Promising, but identity, contact or eligibility is unconfirmed' },
       { key: 'qualified', label: 'Qualified prospects', n: qn('qualified') + actionable, note: 'Eligible and researched' },
@@ -122,7 +129,7 @@ export async function funnel(env: Env) {
       { key: 'conversations', label: 'Conversations', n: conv.n ?? 0, note: '' },
       { key: 'sales', label: 'Sales', n: sales.n ?? 0, note: '' },
     ],
-    contactRoutes: routes, manualRoutes,
+    contactRoutes: routes, manualRoutes, excluded: { manualOrRecovered: manual.n ?? 0, test: tests.n ?? 0 },
     sources: rawBy.reduce((m: any, r: any) => ({ ...m, [r.decision]: r.n }), {}),
     rejectedByClass: rawRej.map((r: any) => ({ cls: r.c, label: CLASS_LABEL[r.c as keyof typeof CLASS_LABEL] ?? r.c, n: r.n })),
     rejectedByReason: rejReasons.map((r: any) => ({ stage: r.s, reason: r.r, n: r.n })),

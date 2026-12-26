@@ -360,7 +360,9 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
   const rawStmts: D1PreparedStatement[] = [];
   for (let i = 0; i < rawRows.length; i += 8) {
     const part = rawRows.slice(i, i + 8);
-    rawStmts.push(env.DB.prepare(`INSERT OR IGNORE INTO raw_results(run_id,url,host,title,snippet,query,mode,result_class,decision,reason,stage,created_at) VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`.replace(/\s+/g, ' '))
+    rawStmts.push(env.DB.prepare(`INSERT INTO raw_results(run_id,url,host,title,snippet,query,mode,result_class,decision,reason,stage,created_at) VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}
+      ON CONFLICT(url) DO UPDATE SET run_id=excluded.run_id,host=excluded.host,title=excluded.title,snippet=excluded.snippet,query=excluded.query,mode=excluded.mode,result_class=excluded.result_class,decision=excluded.decision,reason=excluded.reason,stage=excluded.stage
+      WHERE excluded.decision='prospect' AND raw_results.decision<>'prospect'`.replace(/\s+/g, ' '))
       .bind(...part.flatMap((x) => [runId, x.url, x.host, x.title, x.snippet, x.query, x.mode, x.cls, x.decision, x.reason, x.stage, now()])));
   }
   rawStmts.push(env.DB.prepare("UPDATE raw_results SET prospect_id=COALESCE((SELECT id FROM prospects WHERE source_url=raw_results.url),0) WHERE run_id=? AND decision='prospect'").bind(runId));

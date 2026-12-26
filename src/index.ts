@@ -19,7 +19,7 @@ import { syncMailbox, syncStatus, setState, getState } from './sync.ts';
 import * as market from './marketplace.ts';
 import { constantTimeEqual } from './crypto.ts';
 import { ASSETS } from './assets.generated.ts';
-import { isStaging } from './staging.ts';
+import { isStaging, businessProspectScope } from './staging.ts';
 
 const SEC_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -384,15 +384,18 @@ async function saveSettings(env: Env, body: Record<string, any>) {
 
 async function dashboard(env: Env) {
   const c = await out.control(env);
+  const real = businessProspectScope(env,'p');
   const [byStatus, msgStatus, used] = await Promise.all([
-    env.DB.prepare('SELECT status, count(*) n FROM prospects GROUP BY status').all<any>(),
-    env.DB.prepare('SELECT status, count(*) n FROM messages GROUP BY status').all<any>(),
+    env.DB.prepare(`SELECT p.status, count(*) n FROM prospects p WHERE ${real.sql} GROUP BY p.status`).bind(...real.args).all<any>(),
+    env.DB.prepare(`SELECT m.status, count(*) n FROM messages m JOIN prospects p ON m.prospect_id=p.id WHERE ${real.sql} GROUP BY m.status`).bind(...real.args).all<any>(),
     out.sentToday(env, c.tz),
   ]);
   const ai = await aiConfig(env);
-  const sales = await env.DB.prepare('SELECT sum(quote_amount) q, sum(paid_amount) p FROM prospects').first<any>();
+  const sales = await env.DB.prepare(`SELECT sum(p.quote_amount) q, sum(p.paid_amount) p FROM prospects p WHERE ${real.sql}`).bind(...real.args).first<any>();
+  const qa = await env.DB.prepare(`SELECT COUNT(*) n FROM prospects p WHERE NOT (${real.sql})`).bind(...real.args).first<any>();
   return {
     control: { mode: c.mode, paused: c.paused, sendEnabled: c.sendEnabled, campaignApproved: c.campaignApproved, tz: c.tz, initialLimit: c.initialLimit, pilotMax: c.pilotMax, followupLimit: c.followupLimit, window: c.window },
+    staging: isStaging(env), excludedTestProspects: qa?.n ?? 0,
     prospects: Object.fromEntries(byStatus.results.map((r) => [r.status, r.n])),
     messages: Object.fromEntries(msgStatus.results.map((r) => [r.status, r.n])),
     sentToday: used,
@@ -594,7 +597,8 @@ function discoveryOpts(body: Record<string, any>) {
 
 async function offersOverview(env: Env) {
   const offers = await offersApi.listOffers(env);
-  const counts = (await env.DB.prepare('SELECT offer_id, count(*) n, sum(CASE WHEN status IN (\'contacted\',\'replied\',\'in_conversation\',\'quote_sent\',\'won\') THEN 1 ELSE 0 END) engaged, sum(CASE WHEN status=\'won\' THEN 1 ELSE 0 END) won, sum(paid_amount) paid FROM prospects GROUP BY offer_id').all<any>()).results;
+  const real = businessProspectScope(env,'p');
+  const counts = (await env.DB.prepare(`SELECT p.offer_id, count(*) n, sum(CASE WHEN p.status IN ('contacted','replied','in_conversation','quote_sent','won') THEN 1 ELSE 0 END) engaged, sum(CASE WHEN p.status='won' THEN 1 ELSE 0 END) won, sum(p.paid_amount) paid FROM prospects p WHERE ${real.sql} GROUP BY p.offer_id`).bind(...real.args).all<any>()).results;
   const by = new Map<number, any>(counts.map((c) => [c.offer_id, c]));
   return {
     strategy: (await getSetting(env, 'discovery_strategy')) || 'balanced',

@@ -169,12 +169,16 @@ test('Phase 1 actual Worker API: publish evidence, sync deep history, exact repl
     assert.ok(Number(history?.n)>=726);
     // Discovery captures the reason for rejected results and counts repeated URLs once.
     await ok('PUT','/api/settings',{tavily_api_key:'mock-tavily-key',discovery_credit_budget:'2'});
+    // A URL first logged as a source and later recognized as a prospect must be linked to the prospect.
+    db.sqlite.prepare("INSERT INTO raw_results(run_id,url,decision,created_at) VALUES(0,?,'source',1)").run('https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter');
     const disc=await ok('POST','/api/discovery/run',{});
     assert.ok(disc.resultsSeen>=4);
     const raws=await ok('GET','/api/qualification/raw');
     assert.ok(raws.results.some((x:any)=>x.url.includes('upwork.com')&&x.decision==='rejected'));
     assert.ok(raws.results.some((x:any)=>x.url.includes('grownownow.com')&&x.decision==='rejected'));
     assert.equal(raws.results.filter((x:any)=>x.url.includes('solombo-lifecycle')).length,1);
+    assert.equal(raws.results.find((x:any)=>x.url.includes('solombo-lifecycle')).decision,'prospect');
+    assert.ok(raws.results.find((x:any)=>x.url.includes('solombo-lifecycle')).prospect_id>0);
     const funnel=await ok('GET','/api/qualification/funnel');assert.ok(Array.isArray(funnel.contactRoutes));
   } finally {globalThis.fetch=oldFetch;db.sqlite.close();}
 });
@@ -245,4 +249,36 @@ test('Staging sync queries only the new test conversation and never stores unrel
     assert.equal(broadCalls,0);
     assert.equal(searches,2);
   }finally{globalThis.fetch=oldFetch;db.sqlite.close();}
+});
+
+test('Discovery funnel uses only logged search-acquired prospects; staging QA stays inspectable but out of buyer metrics', async()=>{
+ const db=new LocalD1();
+ const env={DB:db as unknown as D1Database,MASTER_KEY:Buffer.alloc(32,5).toString('base64'),SETUP_TOKEN:'test-only-funnel-token-12345',ENV_NAME:'staging',STAGING_TEST_SENDER:'notify@example.test',STAGING_TEST_RECIPIENT:'owner@example.test',TAVILY_DAILY_HARD_CAP:'3'} as Env;
+ let cookie='';
+ const req=async(method:string,path:string,body?:unknown)=>{
+   const r=await worker.fetch(new Request('https://staging.example'+path,{method,headers:{'X-GMNC':'1',Cookie:cookie,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)}),env);
+   if(r.headers.get('Set-Cookie'))cookie=r.headers.get('Set-Cookie')!.split(';')[0];const j=await r.json() as any;assert.ok(r.status<300,JSON.stringify(j));return j;
+ };
+ try{
+   await req('POST','/api/auth/setup',{email:'owner@example.test',password:'password for staging test only',setup_token:env.SETUP_TOKEN});
+   await req('POST','/api/auth/login',{email:'owner@example.test',password:'password for staging test only'});
+   const add=(name:string,email:string,origin:string,status:string,source:string,paid=0)=>{
+     const r=db.sqlite.prepare("INSERT INTO prospects(company,contact_email,origin,status,source_url,queue,contact_route,paid_amount,created_at,updated_at) VALUES(?,?,?,?,?,'contactable','published_email',?,1,1)").run(name,email,origin,status,source,paid);
+     return Number(r.lastInsertRowid);
+   };
+   const qa=add('STAGING QA — Personal test recipient','owner@example.test','manual','replied','https://example.com/staging-qa',100);
+   add('Test without label','owner@example.test','manual','won','https://example.com/qa2',300);
+   add('Real manually added customer','buyer@manual.example','manual','qualified','https://manual.example/contact',0);
+   add('Unlogged legacy discovery','legacy@legacy.example','tavily','qualified','https://legacy.example/request',0);
+   const id=add('Real search buyer','buyer@actual.example','tavily','replied','https://actual.example/request',0);
+   db.sqlite.prepare("INSERT INTO raw_results(run_id,url,decision,prospect_id,created_at) VALUES(1,?,'prospect',?,1)").run('https://actual.example/request',id);
+   db.sqlite.prepare("INSERT INTO raw_results(run_id,url,decision,prospect_id,created_at) VALUES(1,?,'source',0,1)").run('https://source.example/article');
+   const f=await req('GET','/api/qualification/funnel');
+   assert.equal(f.efficiency.rawResults,2);assert.equal(f.efficiency.actionable,1);assert.equal(f.efficiency.keepRate,50);
+   assert.equal(f.excluded.test,2);assert.equal(f.excluded.manualOrRecovered,1);
+   assert.equal(f.stages.find((x:any)=>x.key==='conversations').n,1);
+   assert.equal(f.stages.find((x:any)=>x.key==='sales').n,0);
+   const dashboard=await req('GET','/api/dashboard');assert.equal(dashboard.excludedTestProspects,2);assert.equal(dashboard.prospects.replied,1);assert.equal(dashboard.prospects.won??0,0);assert.equal(dashboard.sales.paid,0);
+   const saved=await req('GET','/api/prospects/'+qa);assert.equal(saved.prospect.company,'STAGING QA — Personal test recipient');
+ } finally {db.sqlite.close();}
 });

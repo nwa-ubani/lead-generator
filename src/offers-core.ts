@@ -188,6 +188,15 @@ export function offerQueries(offer: Offer, markets: string[], count: number, see
   const mks = markets.length ? markets : [''];
   const tpl = [...TEMPLATES, ...(strategy === 'immediate_cash' || offer.dealType === 'one_off' ? CASH_TEMPLATES : []), ...(strategy === 'long_term' || offer.dealType === 'retainer' ? RETAINER_TEMPLATES : [])];
   const all: { q: string; key: string }[] = [];
+  const broadMarket = mks.some(m => /^(international|global|worldwide|anywhere|remote)$/i.test(m));
+  // A tiny budget gets an actual procurement/contract request, not an educational pain-point query.
+  // Only use a geographic qualifier when the seller doesn't also serve international buyers.
+  const localMarket = broadMarket ? '' : mks.filter(Boolean)[0] || '';
+  const highIntent = phrases.flatMap(p => [
+    { q: `"looking for" "${p}" ${strategy === 'immediate_cash' ? 'freelance project' : offer.dealType === 'retainer' || strategy === 'long_term' ? 'consultant retainer' : 'freelance contractor'} ${localMarket}`.trim(), key: p },
+    { q: `"request for proposal" "${p}" ${localMarket}`.trim(), key: p },
+    { q: `"we need" "${p}" ${strategy === 'immediate_cash' ? 'urgent freelance' : 'consultant project'} ${localMarket}`.trim(), key: p },
+  ].map(x => ({...x, q:x.q.replace(/\s+/g,' ')})));
   for (const p of offer.problemPhrases ?? []) for (const [ti, f] of CUSTOMER_TEMPLATES.entries()) for (const ind of inds.slice(0, 2)) all.push({ q: f(p, ind, mks[(hash(p + ind) + ti) % mks.length]).replace(/\s+/g, ' ').trim(), key: 'cust:' + p });
   for (const p of phrases) for (const [ti, f] of tpl.entries()) for (const ind of inds) {
     const mk = mks[(hash(p + ind) + ti) % mks.length];
@@ -206,7 +215,18 @@ export function offerQueries(offer: Offer, markets: string[], count: number, see
   const real = mks.filter(Boolean);
   const withMarket = real.length ? uniq.filter((x) => real.some((m) => x.q.includes(m))) : [];
   const out: string[] = [];
-  if (withMarket.length) pick(withMarket, Math.min(count, Math.ceil(count / 3)), out);
+  const strong = highIntent.filter(x => x.q.length <= 380 && !recent.has(x.q.toLowerCase()));
+  // Prefer the seller's first-ranked professional terms. Diversify across phrases before rotating templates.
+  const strongTarget = Math.min(count, Math.max(1, Math.ceil(count / 2)));
+  pick(strong, strongTarget, out);
+  if (withMarket.length && !broadMarket && out.filter(q=>real.some(m=>q.includes(m))).length < Math.ceil(count/3)) {
+    pick(withMarket, Math.min(count, out.length+Math.ceil(count/3)), out);
+  }
+  // Wider runs deliberately reserve a slot for first-person pain language and industry context.
+  if (count>=4) {
+    pick(uniq.filter(x=>x.key.startsWith('cust:')), Math.min(count,out.length+1), out);
+    pick(uniq.filter(x=>inds.some(i=>i && x.q.includes(i))), Math.min(count,out.length+1), out);
+  }
   pick(uniq, count, out);
   return out.slice(0, count);
 }

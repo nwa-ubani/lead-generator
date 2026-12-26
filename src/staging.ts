@@ -40,3 +40,13 @@ export function stagingTestMailMatches(env: Env, folder: 'inbox' | 'sent', m: {f
   return validEmail(sender) && validEmail(recipient) && m.from === from && m.to === to &&
     subject === STAGING_TEST_SUBJECT.toLowerCase() && m.at >= cutoff;
 }
+
+/** Reserved QA label and dedicated staging addresses never count as business performance.
+ * SQL identifiers are internal constants, not user input. The recipient is bound, not interpolated. */
+export function businessProspectScope(env: Env, alias = ''): { sql: string; args: string[] } {
+  if (!isStaging(env)) return {sql:'1=1',args:[]};
+  const a = alias ? alias + '.' : '';
+  const recipient = normEmail(env.STAGING_TEST_RECIPIENT ?? '');
+  const sender = normEmail(env.STAGING_TEST_SENDER ?? '');
+  return { sql: `UPPER(TRIM(${a}company)) NOT LIKE 'STAGING QA%' AND (${a}contact_email='' OR LOWER(${a}contact_email) NOT IN (?,?))`, args:[recipient,sender] };
+}

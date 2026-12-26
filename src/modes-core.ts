@@ -40,7 +40,7 @@ export function seasonalTerms(d: Date): string[] {
 type Tpl = (p: string, ind: string, mk: string) => string;
 const PROBLEM_TPL: Tpl[] = [(p) => p, (p, ind) => `${ind} ${p}`, (p) => `how do we fix this: ${p}`, (p) => `${p} any advice`];
 const OPP_TPL: Tpl[] = [(_p, ind, mk) => `${ind} startup ${mk}`, (_p, ind, mk) => `${ind} company ${mk} blog`, (_p, ind, mk) => `${ind} business ${mk} newsletter`];
-const PARTNER_TPL: Tpl[] = [(p) => `agency looking for freelance ${p}`, (p) => `"white label" ${p} agency subcontractor`, (p) => `"join our network" freelance ${p}`, (p) => `agency overflow ${p} contractors wanted`, (p) => `vendor onboarding ${p} agency freelancers`];
+const PARTNER_TPL: Tpl[] = [(p) => `agency "looking for" "${p}" freelance contractor`, (p) => `agency "join our network" "${p}" freelancers`, (p) => `agency "contractors wanted" "${p}" subcontractor`, (p) => `agency "we need" "${p}" freelance overflow`, (p) => `agency "vendor application" "${p}" freelance`];
 const TRIGGER_TPL: Tpl[] = [(_p, ind, mk) => `${ind} startup raises funding ${mk}`, (_p, ind, mk) => `${ind} company launches new product ${mk}`, (_p, ind, mk) => `${ind} expands ${mk} new market`];
 
 function pickDistinct(qs: { q: string; key: string }[], n: number, seed: string, recent: Set<string>): string[] {
@@ -59,7 +59,8 @@ export function modeQueries(mode: Mode, offer: Offer, markets: string[], count: 
   const mks = markets.length ? markets : [''];
   const inds = offer.industries.length ? offer.industries : [''];
   const job = (q: string, extra: Partial<SearchJob> = {}): SearchJob => ({ q, offerId: offer.id, mode, topic: 'general', timeRange: 'month', excludeDomains, ...extra });
-  if (mode === 'explicit') return offerQueries(offer, markets, count, seed, recent, strategy).map((q) => job(q));
+  const demandExcludes = [...new Set([...excludeDomains,'remoterocketship.com','wowremoteteams.com','jobleads.com'])].slice(0,25);
+  if (mode === 'explicit') return offerQueries(offer, markets, count, seed, recent, strategy).map((q) => job(q,{excludeDomains:demandExcludes}));
   const all: { q: string; key: string }[] = [];
   if (mode === 'problem') {
     const phrases = offer.problemPhrases.length ? offer.problemPhrases : [offer.problem.replace(/\.$/, '').toLowerCase()].filter(Boolean);
@@ -71,8 +72,11 @@ export function modeQueries(mode: Mode, offer: Offer, markets: string[], count: 
     return pickDistinct(all, count, seed + offer.id, recent).map((q) => job(q, { excludeDomains: [...MEDIA_DOMAINS.slice(0, 18), ...excludeDomains].slice(0, 25) }));
   }
   if (mode === 'partnership') {
+    // Use buyer-authored requests rather than provider advertising terms such as generic white-label services.
     for (const p of offer.searchPhrases) for (const f of PARTNER_TPL) all.push({ q: f(p, '', '').replace(/\s+/g, ' ').trim(), key: p });
-    return pickDistinct(all, count, seed + offer.id, recent).map((q) => job(q));
+    const first = all.find(x=>x.q.length<=380 && !recent.has(x.q.toLowerCase()));
+    const picked = first ? [first.q, ...pickDistinct(all, count-1, seed+offer.id, new Set([...recent,first.q.toLowerCase()]))] : [];
+    return picked.map(q=>job(q,{excludeDomains:demandExcludes}));
   }
   // trigger
   const seasonal = seasonalTerms(today);

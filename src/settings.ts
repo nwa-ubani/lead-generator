@@ -50,11 +50,11 @@ const DEFAULTS: Record<string, string> = {
 
 // D1 on the free plan allows ~50 queries per invocation, so settings are read in one query and cached briefly.
 type Row = { v: string; enc: number };
-let cache: { at: number; rows: Map<string, Row> } | null = null;
+let cache: { db: Env['DB']; at: number; rows: Map<string, Row> } | null = null;
 async function allRows(env: Env): Promise<Map<string, Row>> {
-  if (cache && Date.now() - cache.at < 3000) return cache.rows;
+  if (cache && cache.db === env.DB && Date.now() - cache.at < 3000) return cache.rows;
   const rows = (await env.DB.prepare('SELECT k, v, enc FROM settings').all<{ k: string; v: string; enc: number }>()).results;
-  cache = { at: Date.now(), rows: new Map(rows.map((r) => [r.k, { v: r.v, enc: r.enc }])) };
+  cache = { db: env.DB, at: Date.now(), rows: new Map(rows.map((r) => [r.k, { v: r.v, enc: r.enc }])) };
   return cache.rows;
 }
 export function invalidateSettings() { cache = null; }

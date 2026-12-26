@@ -127,3 +127,14 @@ test('approach and readiness guidance', () => {
   assert.equal(oc.offerReadiness({ ...o, priceFrom: 100, minDeal: 50, proof: 'x', deliveryTime: '1 week', weeklyCapacity: '2' }).length, 0);
   assert.equal(oc.deliveryDays('2 weeks'), 14); assert.equal(oc.deliveryDays('3 days'), 3); assert.equal(oc.deliveryDays('soon'), 0);
 });
+
+test('one-credit international discovery prioritizes explicit buyer language over generic pain and location', () => {
+  const life = byName('Lifecycle');
+  const first = oc.offerQueries(life,['Nigeria','International'],1,'2026-12-26',new Set());
+  assert.equal(first.length,1);
+  assert.match(first[0], /"looking for" "lifecycle marketing" consultant/);
+  assert.doesNotMatch(first[0], /Nigeria|customers churn|International/);
+  assert.notDeepEqual(oc.offerQueries(life,['International'],1,'2026-12-26',new Set(first.map(q=>q.toLowerCase()))), first);
+  const local=oc.offerQueries(life,['Nigeria'],1,'2026-12-26',new Set());
+  assert.match(local[0], /Nigeria$/);
+});
