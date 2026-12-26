@@ -70,11 +70,11 @@ window.Platform = (() => {
       <div class="stat"><small>Mode</small><b style="font-size:20px">${E({ manual: 'Manual approval', batch: 'Semi-automatic', autopilot: 'Autopilot' }[c.mode])}</b><small>${E({ manual: 'Every message approved one by one', batch: 'Approve several at once', autopilot: 'Bounded: strong template drafts only' }[c.mode])}</small></div>
       <div class="stat"><small>Initial emails today</small><b>${d.sentToday.initial} / ${c.initialLimit}</b><small>Pilot maximum ${c.pilotMax} per day</small></div>
       <div class="stat"><small>Search credits today</small><b>${d.search.used} / ${d.search.limit}</b><small>${d.search.configured ? 'Tavily basic searches' : 'Tavily key not set'}</small></div>
-      <div class="stat"><small>Mailbox sync</small><b style="font-size:18px">${d.sync.lastOkAt ? fmt(d.sync.lastOkAt, c.tz) : 'never'}</b><small>${d.sync.lastError ? E(d.sync.lastError.slice(0, 90)) : d.zoho.connected ? 'Last successful sync' : 'Zoho not connected'}</small></div>
+      <div class="stat"><small>Mailbox sync</small><b style="font-size:18px">${d.sync.lastOkAt ? fmt(d.sync.lastOkAt, c.tz) : 'never'}</b><small>${d.sync.lastError ? E(d.sync.lastError.slice(0, 90)) : d.zoho.connected ? (d.sync.coverageComplete ? 'History coverage confirmed' : 'History coverage not confirmed; sending blocked') : 'Zoho not connected'}</small></div>
     </div>
     <p class="muted">${E(d.ai.label)} · Sender ${E(d.zoho.sender)} · ${d.zoho.connected ? 'Zoho connected' : 'Zoho not connected. Open the Integrations tab.'}</p>
     <div class="actions">${btn(c.paused ? 'Resume everything' : 'PAUSE ALL SENDING', 'pause', c.paused ? '0' : '1', c.paused ? 'primary' : 'secondary')}${btn('Run scheduler now', 'runnow')}</div>
-    <p class="muted">Messages with pricing, discounts, contract terms or sensitive replies always wait for you. Follow-ups stop when someone replies or opts out, and are blocked if the mailbox cannot be synced first. Change modes and limits under Integrations > Outreach automation.</p></section>`;
+    <p class="muted">Messages with pricing, discounts, contract terms or sensitive replies always wait for you. Follow-ups stop when someone replies or opts out. All email sends require fresh mailbox coverage. Change modes and limits under Integrations > Outreach automation.</p></section>`;
   }
 
   async function renderSub(d) {
@@ -108,8 +108,10 @@ window.Platform = (() => {
     } else if (sub === 'Funnel') {
       const f = await call('/api/qualification/funnel'); const st = await call('/api/settings');
       const max = Math.max(1, ...f.stages.map((x) => x.n));
-      body.innerHTML = `<section class="panel"><h2>From search result to sale</h2><p class="muted">Fewer, better opportunities. Every search result is logged, and each stage below shows how many survived.</p>
+      body.innerHTML = `<section class="panel"><h2>From search result to sale</h2><p class="muted">Fewer, better opportunities. Unique source results are logged with their decision. Repeated hits from different searches count once in a run.</p>
         ${f.stages.map((x) => `<div class="listrow"><b>${E(x.label)}</b> <span class="pill">${x.n}</span><div class="scorebar"><i style="width:${Math.round((x.n / max) * 100)}%"></i></div><small>${E(x.note)}</small></div>`).join('')}</section>
+        <section class="panel" style="margin-top:16px"><h2>How you can reach buyers</h2><p class="muted">A public email is evidence of a published address, not proof that the mailbox accepts mail. Applications, forms and professional profiles are manual next steps, not verified email contacts.</p>
+        <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">${[['Published email', (f.contactRoutes||[]).find(x=>x.route==='published_email')?.n||0], ['Manual routes',f.manualRoutes||0], ['No evidenced route',(f.contactRoutes||[]).filter(x=>['none','guessed_email',''].includes(x.route)).reduce((n,x)=>n+x.n,0)]].map(([k,v])=>`<div class="stat"><small>${E(k)}</small><b>${v}</b></div>`).join('')}</div></section>
         <section class="panel" style="margin-top:16px"><h2>Search credits</h2><div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
           ${[['Used today', `${f.credits.used} / ${f.credits.limit}`], ['Remaining today', f.credits.remaining], ['Discovery used', `${f.credits.discoveryUsed} of ${f.credits.discoveryCap}`], ['Research used', f.credits.researchUsed], ['Kept for research', f.credits.reserve]].map(([k, v]) => `<div class="stat"><small>${k}</small><b>${E(v)}</b></div>`).join('')}</div>
           <p class="muted">Discovery and research share one daily allowance. Part of it is held back so promising candidates can be researched.</p>
@@ -122,7 +124,7 @@ window.Platform = (() => {
       q('qSet').onsubmit = async (e) => { e.preventDefault(); try { await call('/api/settings', 'PUT', Object.fromEntries(new FormData(e.target))); notify('Saved'); autopilot(); } catch (er) { notify(er.message); } };
     } else if (sub === 'Raw results') {
       const r = await call('/api/qualification/raw' + (rawF ? '?decision=' + rawF : ''));
-      body.innerHTML = `<section class="panel"><h2>Raw search results</h2><p class="muted">Everything the searches returned, including what was not turned into a prospect, with the reason. Articles and directories may still serve as research sources.</p>
+      body.innerHTML = `<section class="panel"><h2>Raw search results</h2><p class="muted">Unique source URLs returned per run, including what was not turned into a prospect, with the reason. Articles and directories may still serve as research sources.</p>
         <div class="actions">${[['', 'All'], ['prospect', 'Became prospects'], ['merged', 'Merged duplicates'], ['source', 'Kept as sources'], ['rejected', 'Rejected']].map(([v, l]) => btn(l, 'rawf', v, v === rawF ? 'primary' : 'secondary')).join('')}</div>
         ${r.results.map((x) => `<div class="listrow"><b>${E(x.title || x.url)}</b> ${pill(x.decision, x.decision === 'rejected')} ${pill(x.result_class.replace(/_/g, ' '))}<br><small>${E(x.host)} · ${E(x.reason)}</small><br><a href="${E(x.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a></div>`).join('') || '<div class="empty">No results logged yet. Run discovery.</div>'}</section>`;
     } else if (sub === 'Recovery') {
@@ -202,7 +204,7 @@ window.Platform = (() => {
     <h4>Evidence</h4><p>${E(d.evidence.summary)}</p><ul>${li(d.evidence.quotes, E)}</ul>
     <h4>Business and product</h4><p>${E(d.business.name)}${d.business.website ? ` · <a href="${E(d.business.website)}" target="_blank" rel="noopener noreferrer">${E(d.business.domain)} ↗</a>` : ''} · ${E(d.business.segment)} · ${E(d.business.country)}${d.business.summary ? '<br>' + E(d.business.summary) : ''}${d.business.headline ? '<br><i>' + E(d.business.headline) + '</i>' : ''}</p>
     <h4>Target customer and decision-maker</h4><p>${E(d.targetCustomer)}<br>${d.decisionMaker.verified ? 'Contact: ' + E([d.decisionMaker.verified.name, d.decisionMaker.verified.role].filter(Boolean).join(', ')) : 'Likely roles: ' + E(d.decisionMaker.likelyRoles.join(', ') || 'unknown')}<br><small>${E(d.decisionMaker.note)}</small></p>
-    <h4>Contact channel</h4><p>${d.contact.email ? `<b>${E(d.contact.email)}</b> ${d.contact.verified ? pill('verified public') : pill('unverified', true)}` : 'No verified contact yet.'}${d.contact.foundAt && /^http/.test(d.contact.foundAt) ? ` <a href="${E(d.contact.foundAt)}" target="_blank" rel="noopener noreferrer">where found ↗</a>` : ''}${d.contact.channels.length ? '<br>Other public channels: ' + d.contact.channels.map((c) => /^http/.test(c) ? `<a href="${E(c)}" target="_blank" rel="noopener noreferrer">${E(c)}</a>` : E(c)).join(', ') : ''}<br><small>${E(d.contact.note)}</small></p>
+    <h4>Contact channel</h4><p>${d.contact.email ? `<b>${E(d.contact.email)}</b> ${d.contact.verified ? pill('source evidenced') : pill('unverified', true)}` : 'No verified contact yet.'}${d.contact.foundAt && /^http/.test(d.contact.foundAt) ? ` <a href="${E(d.contact.foundAt)}" target="_blank" rel="noopener noreferrer">where found ↗</a>` : ''}${d.contact.channels.length ? '<br>Other public channels: ' + d.contact.channels.map((c) => /^http/.test(c) ? `<a href="${E(c)}" target="_blank" rel="noopener noreferrer">${E(c)}</a>` : E(c)).join(', ') : ''}<br><small>${E(d.contact.note)}</small>${d.contact.mailDomain ? '<br><small>Mail domain: '+E(d.contact.mailDomain.reason)+'</small>' : ''}</p>
     ${recHtml(d.offer)}
     <h4>Budget evidence</h4><p>${d.budget.stated ? 'Stated: <b>' + E(d.budget.stated) + '</b>. ' : ''}${E(d.budget.note)}</p>
     <h4>Why this prospect is relevant</h4><p>${E(d.relevance.join(' · ') || 'Matched on the offer text.')}</p>
@@ -235,7 +237,7 @@ window.Platform = (() => {
         <p><b>Score</b></p>${Object.entries(b).map(([k, v]) => `<div class="listrow">${E(k)}: ${v.points}/${v.max} <small>${E(v.why)}</small></div>`).join('')}
         ${p.review_note ? `<p class="notice">${E(p.review_note)}</p>` : ''}${p.analysis ? `<p><b>Assistant view</b> (${E(p.analysis.by)}): ${E((p.analysis.problems || []).join('; '))}. Offer: ${E(p.analysis.offer)}</p>` : ''}</details>
       <div id="rec${p.id}"></div>
-      <div class="actions">${btn('Dossier', 'dossier', p.id, 'primary')}${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email && p.queue !== 'rejected' ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
+      <div class="actions">${btn('Dossier', 'dossier', p.id, 'primary')}${btn('Sales recommendation', 'recommend', p.id)}${dis ? '' : btn('Research contact', 'research', p.id) + (p.contact_email && ['published','verified'].includes(p.email_kind) && p.contact_route === 'published_email' && p.queue !== 'rejected' ? btn('Draft outreach', 'draft', p.id, 'primary') : '') + btn('Reject', 'reject', p.id)}</div></article>`;
   }
 
   document.addEventListener('click', async (e) => {

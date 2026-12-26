@@ -3,7 +3,7 @@ import { getSetting, setSetting } from './settings.ts';
 import { creditsUsedToday, dailyLimit, tavilySearch, today as tavilyToday } from './tavily.ts';
 import {
   type Profile, availability, companyFromTitle, DEFAULT_PROFILE, exclusionReason, extractDate, extractEmails, extractSignals,
-  extractSocial, findBudget, generateQueries, inferCountry, inferSegment, isAggregator, parseProfile, scoreLead, serviceHits, timezoneFor,
+  extractSocial, contactLinks, sameSite, findBudget, generateQueries, inferCountry, inferSegment, isAggregator, parseProfile, scoreLead, serviceHits, timezoneFor,
 } from './discovery-core.ts';
 import { audit, bounded, domainOf, now, plain } from './util.ts';
 import { getProfile } from './profile.ts';
@@ -12,6 +12,8 @@ import { listOffers, planDiscovery } from './offers.ts';
 import { type Offer, type Strategy, matchOffers, matchOffer, parseMoney, budgetFit, priorityScore } from './offers-core.ts';
 import { type Mode, MODES, MODE_LIST, isMode, planModes, extractProblem, extractPartnership, extractTrigger, seasonalTerms, offersForTrigger, analyzeSite, offerForGaps, scoreInferred, INFERRED_CAP, isMediaHost, type Gap } from './modes-core.ts';
 import { getState } from './sync.ts';
+import { checkMailDomain } from './mail-domain.ts';
+import { businessMailDomain, hasPublishedContact } from './contact-integrity.ts';
 import { robotsAllows } from './discovery-core.ts';
 import { assess } from './assess.ts';
 import { statusFor } from './qualify-core.ts';
@@ -38,7 +40,7 @@ export async function blockedSets(env: Env) {
   const emails = new Set<string>(), domains = new Set<string>(), contactedDomains = new Set<string>();
   for (const r of sup.results as any[]) (r.value.startsWith('@') ? domains.add(r.value.slice(1)) : emails.add(r.value));
   for (const r of [...(sent.results as any[]).map((x) => x.to_email), ...(mail.results as any[]).map((x) => x.to_addr)]) {
-    if (!r) continue; emails.add(String(r).toLowerCase()); contactedDomains.add(String(r).split('@')[1]?.toLowerCase());
+    if (!r) continue; emails.add(String(r).toLowerCase()); const d = businessMailDomain(String(r)); if (d) contactedDomains.add(d);
   }
   return { emails, domains, contactedDomains };
 }
@@ -166,7 +168,9 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       for (const r of res) {
         report.resultsSeen++;
         const key = canonicalUrl(r.url);
-        if (!seen.has(key)) seen.set(key, { title: r.title, url: key, content: r.content, published: r.published_date, query: j.q, offerId: j.offerId, mode: j.mode });
+        const prior = seen.get(key);
+        // If the same source appeared in several searches, preserve explicit buying intent over inferred need.
+        if (!prior || (MODES[j.mode].track==='explicit' && MODES[prior.mode].track!=='explicit')) seen.set(key, { title: r.title, url: key, content: r.content, published: r.published_date, query: j.q, offerId: j.offerId, mode: j.mode });
       }
     } catch (e: any) {
       if (e instanceof HttpError && e.extra?.code === 'credit_limit') { stop('credit_limit', e.message, 'Wait for the daily reset. Nothing further was searched.'); break; }
@@ -197,16 +201,19 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
 
   for (const r of seen.values()) {
     const host = domainOf(r.url);
-    if (!host || host === ownDomain) { skip('own site'); continue; }
-    if (compDomains.has(host)) { skip('competitor site'); continue; }
-    if (known.has(r.url) || rows.some((x) => x.url === r.url)) { skip('already in pipeline'); continue; }
+    let cls = 'irrelevant';
+    const raw = (decision: string, reason: string, stage: string) => rawRows.push({ url: r.url, host, title: r.title.slice(0, 300), snippet: r.content.slice(0, 600), query: r.query, mode: r.mode, cls, decision, reason: reason.slice(0, 300), stage });
+    const skipRaw = (reason:string,decision='rejected',stage='screening')=>{raw(decision,reason,stage);skip(reason);};
+    if (!host || host === ownDomain) { skipRaw('own site'); continue; }
+    if (compDomains.has(host)) { skipRaw('competitor site'); continue; }
+    if (known.has(r.url) || rows.some((x) => x.url === r.url)) { skipRaw('already in pipeline','merged','identity'); continue; }
     const text = plain(r.title + '. ' + r.content);
     const why = exclusionReason(text, r.url, profile);
-    if (why) { skip(why.startsWith('Excluded source') ? 'excluded source (e.g. Upwork)' : 'unpaid/excluded wording'); continue; }
-    if (blocked.domains.has(host) || blocked.contactedDomains.has(host)) { skip('suppressed or already contacted domain'); continue; }
+    if (why) { skipRaw(why.startsWith('Excluded source') ? 'excluded source (e.g. Upwork)' : 'unpaid/excluded wording'); continue; }
+    if (blocked.domains.has(host) || blocked.contactedDomains.has(host)) { skipRaw('suppressed or already contacted domain'); continue; }
     const A = assess({ url: r.url, title: r.title, text: plain(r.content), published: r.published, mode: r.mode, track: MODES[r.mode].track }, qctx);
+    cls = A.cls.cls;
     report.classes[A.cls.cls] = (report.classes[A.cls.cls] ?? 0) + 1;
-    const raw = (decision: string, reason: string, stage: string) => rawRows.push({ url: r.url, host, title: r.title.slice(0, 300), snippet: r.content.slice(0, 600), query: r.query, mode: r.mode, cls: A.cls.cls, decision, reason: reason.slice(0, 300), stage });
     if (!OPPORTUNITY_CLASSES.has(A.cls.cls)) {
       if (A.cls.cls === 'irrelevant' && useOffers && !A.matches.length) { const anyEx = offers.some((o) => matchOffer(text, o, inferSegment(text)).excluded); raw('rejected', anyEx ? 'Excluded by an offer negative keyword or exclusion' : A.cls.reasons[0], 'classification'); report.rejected++; skip(anyEx ? 'excluded by offer negative keywords or exclusions' : 'not relevant to any active offer'); continue; }
       raw(A.cls.cls === 'irrelevant' ? 'rejected' : 'source', `${CLASS_LABEL[A.cls.cls]}: ${A.cls.reasons[0] ?? ''}`, 'classification'); report.rejected++; skip(CLASS_LABEL[A.cls.cls].toLowerCase() + ' (kept as a source, not a prospect)'); continue; }
@@ -240,19 +247,19 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     const needOffer = () => { if (matches.length) { offer = offerById.get(matches[0].offerId)!; return true; } return false; };
 
     if (mode === 'explicit' || mode === 'partnership') {
-      if (useOffers && !needOffer()) { const anyEx = offers.some((o) => matchOffer(text, o, segment).excluded); skip(anyEx ? 'excluded by offer negative keywords or exclusions' : 'not relevant to any active offer'); continue; }
-      if (!useOffers && serviceHits(text, profile.services) < 1) { skip('not relevant to our services'); continue; }
+      if (useOffers && !needOffer()) { const anyEx = offers.some((o) => matchOffer(text, o, segment).excluded); skipRaw(anyEx ? 'excluded by offer negative keywords or exclusions' : 'not relevant to any active offer'); continue; }
+      if (!useOffers && serviceHits(text, profile.services) < 1) { skipRaw('not relevant to our services'); continue; }
       if (mode === 'partnership') {
         const ph = extractPartnership(text);
-        if (!ph) { skip('not a contractor or partnership request'); continue; }
+        if (!ph) { skipRaw('not a contractor or partnership request'); continue; }
         signals = [{ type: 'partnership', quote: ph.quote }, ...signals.filter((s) => s.type !== 'partnership')];
         modeData.partnership = { quote: ph.quote };
       } else if (!signals.length) {
         const hit = matches[0]?.reasons.find((x) => x.startsWith('buying signal'));
         if (hit) { const phrase = hit.replace(/^buying signal "|"$/g, ''); const sentence = text.split(/(?<=[.!?])\s+/).find((s) => s.toLowerCase().includes(phrase.toLowerCase())) ?? phrase; signals = [{ type: 'explicit_request', quote: sentence.slice(0, 280) }]; }
       }
-      if (!signals.length) { skip('no buying language'); continue; }
-      if (av.value === 'closed') { skip('opportunity closed'); continue; }
+      if (!signals.length) { skipRaw('no buying language'); continue; }
+      if (av.value === 'closed') { skipRaw('opportunity closed'); continue; }
       const bf = budgetFit(offer, money);
       const sc = scoreLead({ text, signals: signals as any, date, avail: av.value, today, contactEmail: '', contactIsOfficial: false, contactRole: '', contactChannels: 0, services: profile.services, audiences: profile.audiences, segment,
         offer: offer ? { name: (offer as Offer).name, relevance: matches[0].score, decisionMakers: (offer as Offer).decisionMakers, budgetFitNote: bf.note, budgetFit: bf.fit } : null });
@@ -266,8 +273,8 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       company = A.identity.name || companyFromTitle(r.title, host, agg) || (agg ? 'Unknown business' : host);
     } else if (mode === 'problem') {
       const ph = extractProblem(text);
-      if (!ph) { skip('no business problem described'); continue; }
-      if (!needOffer() || matches[0].score < 25) { skip('problem not related to any offer'); continue; }
+      if (!ph) { skipRaw('no business problem described'); continue; }
+      if (!needOffer() || matches[0].score < 25) { skipRaw('problem not related to any offer'); continue; }
       const sc = scoreInferred({ mode: 'problem', offerRelevance: matches[0].score, date: date.date, today, hasContact: false, problem: ph, segmentMatch: !!segment && (offer as Offer).industries.some((i) => i.toLowerCase().includes(segment.toLowerCase())) });
       scoreTotal = Math.min(INFERRED_CAP, sc.total); breakdown = sc.breakdown; inferred = scoreTotal; intent = 0; track = 'inferred';
       facts.push({ claim: `A public post says: "${ph.quote}"`, source: r.url });
@@ -277,21 +284,21 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       priority = Math.round(scoreTotal * 0.85);
     } else if (mode === 'trigger') {
       const tg = extractTrigger(r.title, text, season);
-      if (!tg) { skip('no company event identified'); continue; }
+      if (!tg) { skipRaw('no company event identified'); continue; }
       const pick = matches[0] ? offerById.get(matches[0].offerId) ?? null : offersForTrigger(tg.type, offers);
-      if (!pick) { skip('no offer fits this event'); continue; }
+      if (!pick) { skipRaw('no offer fits this event'); continue; }
       offer = pick; const rel = matches[0]?.score ?? 30;
       const sc = scoreInferred({ mode: 'trigger', offerRelevance: rel, date: date.date, today, hasContact: false, trigger: tg.type, segmentMatch: !!segment && pick.industries.some((i) => i.toLowerCase().includes(segment.toLowerCase())) });
       scoreTotal = Math.min(INFERRED_CAP, sc.total); breakdown = sc.breakdown; inferred = scoreTotal; track = 'inferred';
       facts.push({ claim: `News article dated ${date.date || 'unknown'}: "${tg.quote}"`, source: r.url });
       assumptions.push({ claim: `Inferred need: after a ${tg.type} event, companies often invest in what "${pick.name}" provides. They have NOT asked to buy.`, basis: matches[0] ? `Offer match ${rel}/100` : 'Event-to-offer affinity, not a text match' });
       modeData.trigger = { type: tg.type, title: tg.quote, date: date.date }; company = tg.company; domain = ''; status = 'needs_contact';
-      const dup = byCompany.get(tg.company.toLowerCase()); if (dup) { skip('company already in pipeline'); continue; }
+      const dup = byCompany.get(tg.company.toLowerCase()); if (dup) { skipRaw('company already in pipeline','merged','identity'); continue; }
       priority = Math.round(scoreTotal * 0.85);
     } else { // opportunity: a candidate whose gaps are checked on their own site during Research
-      if (agg) { skip('news or directory page, not a business site'); continue; }
+      if (agg) { skipRaw('news or directory page, not a business site'); continue; }
       const ok = matches.length ? true : !!segment;
-      if (!ok) { skip('industry not confirmed'); continue; }
+      if (!ok) { skipRaw('industry not confirmed'); continue; }
       offer = matches[0] ? offerById.get(matches[0].offerId) ?? null : offers.find((o) => o.industries.some((i) => segment && i.toLowerCase().includes(segment.toLowerCase()))) ?? null;
       const sc = scoreInferred({ mode: 'opportunity', offerRelevance: matches[0]?.score ?? 20, date: '', today, hasContact: false, gaps: [], segmentMatch: !!segment });
       scoreTotal = Math.min(INFERRED_CAP, sc.total); breakdown = sc.breakdown; inferred = scoreTotal; track = 'inferred';
@@ -311,11 +318,11 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
         if (ex && track === 'explicit' && ex.track !== 'explicit' && ['discovered', 'needs_contact', 'qualified', 'drafted'].includes(ex.status)) {
           upgrades.push(env.DB.prepare('UPDATE prospects SET track=?, discovery_mode=?, intent_score=?, score=MAX(score,?), priority_score=MAX(priority_score,?), intent_signals=?, facts=?, updated_at=? WHERE id=?')
             .bind('explicit', mode, intent, scoreTotal, priority, JSON.stringify(signals), JSON.stringify([...JSON.parse(ex.facts || '[]'), ...facts].slice(-14)), now(), ex.id));
-          report.upgraded++; skip('existing inferred prospect upgraded to explicit intent'); continue;
+          report.upgraded++; skipRaw('existing inferred prospect upgraded to explicit intent','merged','identity'); continue;
         }
         if (pend) pend.matches = [...pend.matches, ...incoming.filter((m) => !pend.matches.some((p) => p.offer_id === m.offer_id))];
         else if (incoming.length) mergeUpdates.set(ex.id, [...(mergeUpdates.get(ex.id) ?? JSON.parse(ex.offer_match || '[]')), ...incoming]);
-        report.merged++; skip('same business already in pipeline (merged, not duplicated)'); continue;
+        report.merged++; skipRaw('same business already in pipeline (merged, not duplicated)','merged','identity'); continue;
       }
     }
     const row: Row = { company: company.slice(0, 160), domain, url: r.url, title: r.title.slice(0, 300), date: date.date, evidence: text.slice(0, 1500), signals, facts, assumptions, avail: av.value, country, tz: timezoneFor(country, tzOwner), segment,
@@ -325,6 +332,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     rows.push(row); if (domain) pendingDomain.set(domain, row);
   }
 
+  report.rejected = rawRows.filter(r => r.decision==='rejected' || r.decision==='source').length;
   const stmts: D1PreparedStatement[] = rows.map((x) => env.DB.prepare(
     `INSERT OR IGNORE INTO prospects(company,domain,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,
       country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score,discovery_mode,track,intent_score,inferred_score,mode_data,other_channels)
@@ -361,7 +369,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
   return report;
 }
 
-const CONTACT_PATHS = ['/contact', '/contact-us', '/about'];
+const CONTACT_PATHS = ['/contact', '/contact-us', '/about', '/careers', '/team'];
 
 /**
  * Researches one prospect: finds the business site, reads its public pages (robots.txt respected), looks for a public contact,
@@ -378,7 +386,7 @@ export async function enrichProspect(env: Env, id: number) {
   const facts: any[] = JSON.parse(p.facts), assumptions: any[] = JSON.parse(p.assumptions);
   const modeData: any = JSON.parse(p.mode_data || '{}');
   const notes: string[] = [];
-  let domain: string = p.domain;
+  let domain: string = isThirdPartyHost(p.domain || '') ? '' : p.domain;
   let researchCredits = 0;
   const robotsCache = new Map<string, string>();
   const robotsFor = async (host: string) => { if (!robotsCache.has(host)) robotsCache.set(host, await loadRobots(env, host)); return robotsCache.get(host)!; };
@@ -388,8 +396,13 @@ export async function enrichProspect(env: Env, id: number) {
     try {
       const res = await tavilySearch(env, { query: `"${nameForSite}" official website contact`, maxResults: 5, excludeDomains: [...profile.excludeDomains], purpose: 'research' });
       researchCredits++;
-      const name = nameForSite.toLowerCase().split(/\s+/)[0];
-      const hit = res.find((r) => { const h = domainOf(r.url); return h && !isAggregator(h) && !isMediaHost(h) && (h.includes(name.replace(/[^a-z0-9]/g, '')) || r.title.toLowerCase().includes(nameForSite.toLowerCase())); });
+      const name = normName(nameForSite).replace(/ /g,'');
+      const hit = res.find(r => {
+        const h = domainOf(r.url), label = h.split('.')[0].replace(/[^a-z0-9]/g,'');
+        const title = normName(r.title).replace(/ /g,'');
+        return name.length >= 3 && h && !isThirdPartyHost(h) && !isAggregator(h) && !isMediaHost(h)
+          && (label === name || (label.length >= 4 && name.startsWith(label) && title.includes(name)));
+      });
       if (hit) {
         domain = domainOf(hit.url);
         assumptions.push({ claim: `Official website is ${domain}`, basis: 'Top search result matched the company name; confirm before sending' });
@@ -397,31 +410,42 @@ export async function enrichProspect(env: Env, id: number) {
     } catch (e: any) { notes.push('Website search skipped: ' + e.message); }
   }
 
-  let email = p.contact_email as string, contactSource = p.contact_source_url as string, official = !!email;
+  let email = p.contact_email as string, contactSource = p.contact_source_url as string, official = hasPublishedContact(p);
   const channels: string[] = JSON.parse(p.other_channels);
   let siteText = ''; let homeHtml = '';
-  const needSite = !!domain && (!email || p.discovery_mode === 'opportunity' || p.track === 'inferred');
+  const needSite = !!domain && (!official || p.discovery_mode === 'opportunity' || p.track === 'inferred');
   if (needSite) {
-    const paths = ['/', ...CONTACT_PATHS];
+    const paths = ['/'];
+    // An original, first-party opportunity page often includes the right contact, not just the homepage.
+    if (sameSite(domain, domainOf(p.source_url))) {
+      const path = new URL(p.source_url).pathname;
+      if (path !== '/') paths.push(path);
+    }
+    paths.push(...CONTACT_PATHS);
     const robots = await robotsFor(domain);
     if (robotsAllows(robots, '/')) {
-      for (const path of paths) {
+      for (let i = 0; i < Math.min(paths.length, 8); i++) { const path = paths[i];
         if (!robotsAllows(robots, path)) continue;
-        if (email && path !== '/') break;
+        if (official && path !== '/') break;
         const page = await fetchPage(env, `https://${domain}${path}`);
         if (!page?.ok) continue;
-        if (path === '/') homeHtml = page.text;
+        if (!env.TEST_SITE_BASE && !sameSite(domain, domainOf(page.finalUrl))) continue;
+        if (path === '/') {
+          homeHtml = page.text;
+          const linked = contactLinks(page.text, `https://${domain}/`).filter(x => !paths.includes(x));
+          paths.splice(i + 1, 0, ...linked);
+        }
         siteText += ' ' + plain(page.text).slice(0, 1500);
         for (const s of extractSocial(page.text)) if (!channels.includes(s)) channels.push(s);
-        if (!email) {
+        if (!official) {
           const found = extractEmails(page.text, domain).find((e) => e.official);
           if (found) { email = found.email; contactSource = `https://${domain}${path}`; official = true; if (p.discovery_mode !== 'opportunity') break; continue; }
-          if (path !== '/' && /<form[\s>]/i.test(page.text) && !channels.includes(`https://${domain}${path}`)) channels.push(`https://${domain}${path}`);
+          if (path !== '/' && (/<form[\s>]/i.test(page.text) || /contact|career|enquir|request-a-quote/i.test(path)) && !channels.includes(`https://${domain}${path}`)) channels.push(`https://${domain}${path}`);
         }
       }
     } else notes.push('robots.txt disallows automated reading of this site; contact it manually.');
-    if (email && !p.contact_email) facts.push({ claim: `Public business email ${email} published on the company's own site`, source: contactSource });
-    else if (!email) notes.push('No public business email found on the official site.');
+    if (official && (email !== p.contact_email || !hasPublishedContact(p))) facts.push({ claim: `Public business email ${email} published on the company's own site`, source: contactSource });
+    else if (!official) notes.push('No public business email found on the official site.');
   }
 
   // Observed gaps on their own site (opportunity mode). Only what was actually seen is recorded as fact.
@@ -457,7 +481,7 @@ export async function enrichProspect(env: Env, id: number) {
         const t = plain(live.text); liveText = t.slice(0, 2500);
         const av = availability(t, { date: p.published_at, basis: 'text' }, new Date());
         if (av.value === 'closed') { avail = 'closed'; facts.push({ claim: 'Source page now states the opportunity is closed', source: p.source_url }); }
-        else { facts.push({ claim: `Source page still loads (HTTP ${live.status}) on ${new Date().toISOString().slice(0, 10)}`, source: p.source_url }); if (avail === 'unknown' && p.published_at) avail = 'likely_open'; }
+        else { facts.push({ claim: `Source page still loads (HTTP ${live.status}) on ${new Date().toISOString().slice(0, 10)}`, source: p.source_url });  }
       }
     }
   }
@@ -521,15 +545,18 @@ export async function enrichProspect(env: Env, id: number) {
   ).bind(domain, email, contactSource, JSON.stringify(channels), JSON.stringify(facts.slice(-16)), JSON.stringify(assumptions.slice(-14)), avail, segment, country,
     timezoneFor(country, p.timezone || 'Africa/Lagos'), scoreTotal, JSON.stringify(breakdown), status, notes.join(' '), now(), offer?.id ?? p.offer_id, JSON.stringify(matchSummary(matches).length ? matchSummary(matches) : JSON.parse(p.offer_match || '[]')), priority, JSON.stringify(modeData), intentScore, inferredScore, id).run();
 
+  // Domain DNS evidence supplements source evidence, but does not verify an individual mailbox.
+  const mailDomain = official && email ? await checkMailDomain(env,email) : null;
+  if (mailDomain?.status === 'no_mail') notes.push(mailDomain.reason + ' Use another published channel instead.');
   // Re-judge with everything research found. Hard eligibility comes first, then queues. Nothing is invented: unknown stays null.
   const rj = {
     researchedAt: now(), pageText: liveText,
     business: { name: p.identity_name || p.company || null, website: domain || null, sells: modeData.site?.description || modeData.site?.title || null, headline: modeData.site?.h1 || null },
     problem: signals[0]?.quote ?? modeData.problem?.quote ?? modeData.trigger?.title ?? null, relevantOffer: offer ? { name: offer.name, score: rel } : null,
-    decisionMaker: p.contact_name || null, contact: { email: email || null, source: contactSource || null, channels }, budget: bud.amount || null, original: { url: p.source_url, title: p.source_title }, otherListings: safeParse(p.dup_sources, []),
+    decisionMaker: p.contact_name || null, contact: { email: email || null, source: contactSource || null, channels, mailDomain }, budget: bud.amount || null, original: { url: p.source_url, title: p.source_title }, otherListings: safeParse(p.dup_sources, []),
     creditsUsed: researchCredits, notes,
   };
-  const fresh = { ...p, domain, contact_email: email, contact_source_url: contactSource, other_channels: JSON.stringify(channels), status, availability: avail, company: p.company, research_state: 'done', research_json: JSON.stringify(rj), email_kind: email ? (p.email_kind || 'published') : '', evidence: p.evidence };
+  const fresh = { ...p, domain, contact_email: email, contact_source_url: contactSource, other_channels: JSON.stringify(channels), status, availability: avail, company: p.company, research_state: 'done', research_json: JSON.stringify(rj), email_kind: official ? 'published' : email ? 'guessed' : '', evidence: p.evidence };
   const qctx = await qualifyCtx(env);
   const A = assessRow(fresh, qctx);
   if (A.identity.name && A.identity.confidence !== 'none') fresh.company = A.identity.name;

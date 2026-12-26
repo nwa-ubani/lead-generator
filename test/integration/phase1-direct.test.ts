@@ -1,0 +1,180 @@
+// Isolated real Worker request handlers + real SQLite, with mocked provider fetch only.
+// Runs without binding an HTTP port or accessing any live providers. Existing Wrangler suite remains separate.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import worker from '../../src/index.ts';
+import { type Env } from '../../src/types.ts';
+
+class LocalD1 {
+  sqlite = new DatabaseSync(':memory:');
+  constructor() { for (const f of readdirSync('migrations').filter(f=>f.endsWith('.sql')).sort()) this.sqlite.exec(readFileSync('migrations/'+f,'utf8')); }
+  prepare(sql:string) { return new Stmt(this.sqlite,sql); }
+  async batch(stmts:Stmt[]) {
+    this.sqlite.exec('BEGIN');
+    try { const results=[]; for (const s of stmts) results.push(await s.run()); this.sqlite.exec('COMMIT'); return results; }
+    catch(e) { this.sqlite.exec('ROLLBACK'); throw e; }
+  }
+}
+class Stmt {
+  constructor(private db:DatabaseSync, private sql:string, private args:SQLInputValue[] = []) {}
+  bind(...args:SQLInputValue[]) {return new Stmt(this.db,this.sql,args);}
+  async first<T=any>() { return (this.db.prepare(this.sql).get(...this.args) ?? null) as T; }
+  async all<T=any>() {return {success:true,results:this.db.prepare(this.sql).all(...this.args) as T[]}; }
+  async run() {
+    const st=this.db.prepare(this.sql);
+    if (/^\s*SELECT\b/i.test(this.sql)) return this.all();
+    const r=st.run(...this.args);return {success:true,results:[],meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}};
+  }
+}
+type Mail = {messageId:string;fromAddress:string;toAddress:string;subject:string;summary:string;receivedTime:string;threadId:string};
+const addr='hello@grownownow.com';
+test('Phase 1 actual Worker API: publish evidence, sync deep history, exact replies, dedupe and approved send',async()=>{
+  const db=new LocalD1(), env={DB:db as unknown as D1Database, MASTER_KEY:Buffer.alloc(32,7).toString('base64'), SETUP_TOKEN:'test-only-setup-token-12345', JOB_SECRET:'test-only-job-secret-12345', ALLOW_INSECURE_PROVIDER_URLS:'1', TEST_IGNORE_SEND_WINDOW:'1', TAVILY_BASE_URL_OVERRIDE:'http://127.0.0.1:9202/search', TEST_SITE_BASE:'http://127.0.0.1:9203', PILOT_MAX_INITIAL_PER_DAY:'5', TAVILY_DAILY_HARD_CAP:'20'} as Env;
+  let seq=1000, inbox:Mail[]=[], sent:Mail[]=[], sendCalls=0, malformed=false, drop=false;
+  const item=(fromAddress:string,toAddress:string,subject:string,summary:string,ago=0,threadId=''):Mail=>({messageId:String(seq++),fromAddress,toAddress,subject,summary,receivedTime:String(Date.now()-ago*1000),threadId:threadId||'t'+seq});
+  const addIn=(from:string,sub:string,summary:string,ago=0,thread='')=>{inbox.push(item(from,addr,sub,summary,ago,thread));inbox.sort((a,b)=>+b.receivedTime-+a.receivedTime);};
+  const addSent=(to:string,sub:string,ago=0,summary='Earlier correspondence')=>{sent.push(item(addr,to,sub,summary,ago));sent.sort((a,b)=>+b.receivedTime-+a.receivedTime);};
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async(input,init)=>{
+    const url=new URL(String(input));
+    if (url.host==='127.0.0.1:9202') {
+      const date=new Date(Date.now()-86400000).toISOString();
+      return Response.json({results:[
+        {title:'Lifecycle email copywriter at Solombo',url:'https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter',content:'Solombo is looking for a paid freelance email marketing consultant for lifecycle emails. Worldwide applicants welcome. Budget $3000. Apply now.',published_date:date},
+        {title:'Same listing',url:'https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter?utm_source=search',content:'Duplicate',published_date:date},
+        {title:'Hire an email marketer',url:'https://www.upwork.com/jobs/hire-email-marketer',content:'Freelance email marketing',published_date:date},
+        {title:'Our own website',url:'https://grownownow.com/retention',content:'Lifecycle services',published_date:date}
+      ]});
+    }
+    if (url.host==='127.0.0.1:9203') {
+      const path=url.pathname;
+      if(path.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
+      if(path==='/acme.example/')return new Response('<a href="/enquiries/business">Contact our team</a><script>var hidden="growth@acme.example"</script>',{headers:{'Content-Type':'text/html'}});
+      if(path==='/acme.example/enquiries/business')return new Response('<a href="mailto:marketing@acme.example">Marketing enquiries</a>',{headers:{'Content-Type':'text/html'}});
+      if(path==='/acme.example/rfp')return new Response('We are looking for a freelance email marketing consultant. Budget $3000. Apply now.',{headers:{'Content-Type':'text/html'}});
+      return new Response('Not found',{status:404});
+    }
+    const js=(data:any)=>Response.json({status:{code:200},data});
+    if(url.pathname==='/oauth/v2/token')return Response.json({access_token:'at-test',refresh_token:'rt-test',expires_in:3600});
+    if(url.pathname==='/api/accounts')return js([{accountId:'123',primaryEmailAddress:addr,emailAddress:[{mailId:addr}],aliases:[]}]);
+    if(url.pathname.endsWith('/folders'))return js([{folderId:'1',folderName:'Inbox'},{folderId:'2',folderName:'Sent'}]);
+    if(url.pathname.endsWith('/messages/view')) {
+      if(malformed)return Response.json({status:{code:200},data:null});
+      const list=url.searchParams.get('folderId')==='1'?inbox:sent, start=Number(url.searchParams.get('start')||1)-1, limit=Number(url.searchParams.get('limit')||100);
+      return js(list.slice(start,start+limit));
+    }
+    if(url.pathname.includes('/messages') && init?.method==='POST'){
+      sendCalls++;
+      if(drop)throw new Error('uncertain network result');
+      const d=JSON.parse(String(init.body));const m=item(addr,d.toAddress,d.subject,d.content);sent.unshift(m);return js({messageId:m.messageId,threadId:m.threadId});
+    }
+    throw new Error('Unexpected mock provider URL: '+url.host+url.pathname);
+  };
+  let cookie='';
+  const req=async(method:string,path:string,body?:unknown)=>{
+    const res=await worker.fetch(new Request('http://localhost:8787'+path,{method,headers:{'X-GMNC':'1',Cookie:cookie,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)}),env);
+    if(res.headers.get('Set-Cookie'))cookie=res.headers.get('Set-Cookie')!.split(';')[0];
+    return {status:res.status,json:await res.json() as any};
+  };
+  const ok=async(method:string,path:string,body?:unknown)=>{const res=await req(method,path,body);assert.ok(res.status<300,`${method} ${path}: ${res.status} ${JSON.stringify(res.json)}`);return res.json};
+  const getP=async(id:number)=>(await ok('GET','/api/prospects/'+id)).prospect;
+  const addP=async(name:string,email='',domain='acme.example')=>(await ok('POST','/api/prospects',{company:name,source_url:`https://${domain}/${name.toLowerCase().replace(/ /g,'-')}`,evidence:'We are looking for a freelance email marketing and SEO consultant. Budget $3000.',contact_email:email,contact_source_url:email?`https://${domain}/contact`:''})).id as number;
+  const due=()=>db.sqlite.exec("UPDATE messages SET scheduled_at=CAST(strftime('%s','now') AS INTEGER)-5 WHERE status='scheduled'");
+  try {
+    assert.equal((await req('GET','/api/dashboard')).status,401);
+    await ok('POST','/api/auth/setup',{email:'owner@example.test',password:'password for mock local testing only',setup_token:env.SETUP_TOKEN});
+    await ok('POST','/api/auth/login',{email:'owner@example.test',password:'password for mock local testing only'});
+    await ok('PUT','/api/settings',{sender_address:addr,zoho_client_id:'test-client-id',zoho_client_secret:'test-client-secret',zoho_accounts_url:'http://127.0.0.1:9201',zoho_mail_url:'http://127.0.0.1:9201'});
+    await ok('POST','/api/integrations/zoho/exchange',{code:'test-authorization-code'});
+    // Public contact research follows a real link and ignores hidden config addresses.
+    const p=await addP('RFP');
+    const res=await ok('POST','/api/prospects/'+p+'/research',{});
+    assert.equal(res.contact_email,'marketing@acme.example');
+    assert.equal((await getP(p)).email_kind,'published');
+    assert.match((await getP(p)).contact_source_url,/enquiries\/business/);
+    const draft=await ok('POST','/api/prospects/'+p+'/draft',{});
+    // Changing recipient invalidates old approval, and metadata is correctly updated.
+    await ok('PATCH','/api/prospects/'+p,{contact_email:'jo@acme.example',contact_source_url:'https://acme.example/team'});
+    assert.equal((await ok('GET','/api/prospects/'+p)).messages.find((x:any)=>x.id===draft.id).status,'cancelled');
+    assert.equal((await getP(p)).contact_route,'published_email');
+    // More than fifty messages; prior contact is actually deep in the mailbox.
+    for(let i=0;i<125;i++)addSent('other'+i+'@example.test','Prior mail',i+60);
+    addSent('jo@acme.example','Earlier CRM pitch',20000);
+    const sync=await ok('POST','/api/mail/sync',{});
+    assert.equal(sync.sent,126);
+    assert.equal((await ok('GET','/api/mail/events')).sync.coverageComplete,true);
+    const duplicateDraft=await ok('POST','/api/prospects/'+p+'/draft',{});
+    const duplicate=await ok('POST','/api/messages/approve',{ids:[duplicateDraft.id]});
+    assert.equal(duplicate.results[0].ok,false);
+    assert.match(duplicate.results[0].error,/already been contacted/);
+    // Public mailbox domains aren't company identity; distinct Gmail contacts may be reached individually.
+    const p2=await addP('Customer two','second@gmail.com','customer-two.example');
+    addSent('unrelated@gmail.com','Unrelated',1);
+    await ok('POST','/api/mail/sync',{});
+    const d2=await ok('POST','/api/prospects/'+p2+'/draft',{});
+    const a=await ok('POST','/api/messages/approve',{ids:[d2.id],confirm_sensitive:true});
+    assert.equal(a.results[0].ok,true);
+    await ok('POST','/api/control/approve-campaign',{confirm:'APPROVE FIRST CAMPAIGN'});
+    due(); await ok('POST','/api/control/run-now',{});
+    assert.equal(sendCalls,1);
+    assert.equal((await getP(p2)).status,'contacted');
+    await ok('POST','/api/control/run-now',{});assert.equal(sendCalls,1);
+    // Unrelated company employee should not be attached to someone else's lead.
+    const p3=await addP('Third','maya@third.example','third.example');
+    addIn('billing@third.example','Invoice','A billing notice');
+    await ok('POST','/api/mail/sync',{});
+    assert.equal((await getP(p3)).status,'qualified');
+    // Exact reply below latest fifty still stops follow-up.
+    db.sqlite.exec(`UPDATE messages SET sent_at=CAST(strftime('%s','now') AS INTEGER)-432000 WHERE prospect_id=${p2}`);
+    await ok('POST','/api/control/run-now',{});
+    addIn('second@gmail.com','Re: CRM','Thanks, interested',5);
+    for(let i=0;i<80;i++)addIn('notice'+i+'@example.test','Notice','Unrelated',0);
+    await ok('POST','/api/mail/sync',{});
+    assert.equal((await getP(p2)).status,'replied');
+    assert.equal((await ok('GET','/api/prospects/'+p2)).messages.filter((x:any)=>x.kind==='followup').every((x:any)=>x.status==='cancelled'),true);
+    // Malformed provider data must fail closed, including initial sends.
+    const d3=await ok('POST','/api/prospects/'+p3+'/draft',{});
+    assert.equal((await ok('POST','/api/messages/approve',{ids:[d3.id],confirm_sensitive:true})).results[0].ok,true);
+    due(); malformed=true;
+    const blocked=await ok('POST','/api/control/run-now',{});
+    assert.ok(blocked.report.syncError);assert.equal(sendCalls,1);
+    assert.equal((await ok('GET','/api/mail/events')).sync.coverageComplete,false);
+    malformed=false;
+    // Test uncertain send: different subject to same recipient cannot prove delivery.
+    const p4=await addP('Fourth','sam@fourth.example','fourth.example');
+    const d4=await ok('POST','/api/prospects/'+p4+'/draft',{});
+    assert.equal((await ok('POST','/api/messages/approve',{ids:[d4.id],confirm_sensitive:true})).results[0].ok,true);
+    due();drop=true;await ok('POST','/api/control/run-now',{});drop=false;
+    assert.equal((await ok('GET','/api/prospects/'+p4)).messages.find((x:any)=>x.id===d4.id).status,'uncertain');
+    addSent('sam@fourth.example','Different subject');
+    await ok('POST','/api/mail/sync',{});
+    assert.equal((await ok('GET','/api/prospects/'+p4)).messages.find((x:any)=>x.id===d4.id).status,'uncertain');
+    addSent('sam@fourth.example',d4.subject,0,d4.body);
+    await ok('POST','/api/mail/sync',{});
+    assert.equal((await ok('GET','/api/prospects/'+p4)).messages.find((x:any)=>x.id===d4.id).status,'sent');
+    // Force a legacy baseline with both folders larger than one sync page budget.
+    db.sqlite.exec("DELETE FROM sync_state WHERE k LIKE 'phase1_%' OR k='last_ok'");
+    for(let i=0;i<550;i++)addIn('filler'+i+'@example.test','Historical notice','Unrelated',20000+i);
+    for(let i=0;i<600;i++)addSent('historical'+i+'@example.test','Historical correspondence',30000+i);
+    const first=await req('POST','/api/mail/sync',{});
+    assert.equal(first.status,409);assert.match(first.json.error,/backfill in progress/);
+    assert.equal((await ok('GET','/api/mail/events')).sync.coverageComplete,false);
+    let done=false;
+    for(let i=0;i<6;i++){const r=await req('POST','/api/mail/sync',{});if(r.status===200){done=true;break;}assert.equal(r.status,409);}
+    assert.ok(done,'both folders finish incremental backfill');
+    assert.equal((await ok('GET','/api/mail/events')).sync.coverageComplete,true);
+    const history=db.sqlite.prepare("SELECT count(*) n FROM mail_events WHERE folder='sent'").get();
+    assert.ok(Number(history?.n)>=726);
+    // Discovery captures the reason for rejected results and counts repeated URLs once.
+    await ok('PUT','/api/settings',{tavily_api_key:'mock-tavily-key',discovery_credit_budget:'2'});
+    const disc=await ok('POST','/api/discovery/run',{});
+    assert.ok(disc.resultsSeen>=4);
+    const raws=await ok('GET','/api/qualification/raw');
+    assert.ok(raws.results.some((x:any)=>x.url.includes('upwork.com')&&x.decision==='rejected'));
+    assert.ok(raws.results.some((x:any)=>x.url.includes('grownownow.com')&&x.decision==='rejected'));
+    assert.equal(raws.results.filter((x:any)=>x.url.includes('solombo-lifecycle')).length,1);
+    const funnel=await ok('GET','/api/qualification/funnel');assert.ok(Array.isArray(funnel.contactRoutes));
+  } finally {globalThis.fetch=oldFetch;db.sqlite.close();}
+});
