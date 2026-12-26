@@ -1,3 +1,4 @@
+import { hasPublishedContact } from './contact-integrity.ts';
 import { type Env, HttpError } from './types.ts';
 import { recommend } from './recommend.ts';
 import { listOffers } from './offers.ts';
@@ -30,7 +31,7 @@ export async function dossier(env: Env, id: number) {
   const sourceKind = /^zoho-mail:/.test(p.source_url) ? 'Your Zoho mailbox' : mode === 'problem' ? 'Public discussion' : mode === 'trigger' ? 'News article' : mode === 'opportunity' ? 'Their own website' : /linkedin|indeed|jobberman|myjobmag|remote/.test(p.source_url) ? 'Job or listing site' : 'Web page';
   const track = p.track as string;
   const label = track === 'explicit' ? `Explicit buying intent ${p.intent_score}/100` : track === 'inferred' ? `Inferred need ${p.inferred_score}/100 (not a request)` : `Recovered conversation ${p.score}/100`;
-  const verifiedContact = !!p.contact_email && (/^https?:/.test(p.contact_source_url) || /^zoho-mail:/.test(p.contact_source_url));
+  const verifiedContact = hasPublishedContact(p);
   const outreachStatus = ['declined', 'unsubscribed', 'bounced'].includes(p.status) ? p.status : sentCount ? (inbound.length ? 'replied after outreach' : 'contacted') : msgs.some((m) => m.status === 'scheduled') ? 'scheduled' : msgs.some((m) => m.status === 'pending_approval') ? 'drafted, awaiting approval' : p.track === 'recovery' ? 'previous conversation in your mailbox' : 'not contacted';
   return {
     prospect: { id: p.id, company: p.company, status: p.status, mode: { id: mode, label: MODES[mode]?.label ?? mode }, track, scoreLabel: label },
@@ -40,7 +41,7 @@ export async function dossier(env: Env, id: number) {
     business: { name: p.company, domain: p.domain, segment: p.segment || 'unknown', country: p.country || 'unknown', website: p.domain ? 'https://' + p.domain : '', summary: md.site?.description || md.site?.title || '', headline: md.site?.h1 || '' },
     targetCustomer: offer?.icp || (p.segment ? `Businesses in ${p.segment}` : 'Not determined'),
     decisionMaker: { verified: p.contact_name || p.contact_role ? { name: p.contact_name, role: p.contact_role } : null, likelyRoles: offer?.decisionMakers ?? [], note: p.contact_name || p.contact_role ? 'Entered by you.' : 'Likely roles come from your offer profile. No named decision-maker has been verified.' },
-    contact: { email: p.contact_email, foundAt: p.contact_source_url, verified: verifiedContact, channels: JSON.parse(p.other_channels), note: verifiedContact ? 'Published by the business itself (or taken from your own mailbox).' : p.discovery_mode === 'problem' ? 'No private contact. The only channel is the public thread.' : 'No verified public contact yet.' },
+    contact: { email: p.contact_email, foundAt: p.contact_source_url, verified: verifiedContact, mailDomain: (()=>{try{return JSON.parse(p.research_json||'{}').contact?.mailDomain??null;}catch{return null;}})(), channels: JSON.parse(p.other_channels), note: verifiedContact ? 'Public evidence or your own mailbox. This does not prove deliverability.' : p.discovery_mode === 'problem' ? 'No private contact. The only channel is the public thread.' : 'No verified public contact yet.' },
     offer: rec, budget: { stated: bud.amount, fit: rec.pricing?.budgetFit ?? 'no_budget', note: rec.pricing?.note ?? 'The source states no budget amount.' },
     freshness: { published: p.published_at, ageDays: age, label: FRESH(age), availability: p.availability, note: inferences.find((i) => i.claim.startsWith('Availability'))?.basis ?? '' },
     relevance: [...((JSON.parse(p.offer_match || '[]')[0]?.reasons ?? []) as string[]), ...(md.recovery ? [md.recovery.reason] : []), ...(md.opportunity?.gaps ?? []).map((g: any) => g.label), ...(md.trigger ? [`Event: ${md.trigger.type}`] : [])].slice(0, 8),

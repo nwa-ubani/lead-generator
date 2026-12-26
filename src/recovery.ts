@@ -10,7 +10,7 @@ import { inferSegment } from './discovery-core.ts';
 import { createReplyDraft, control } from './outreach.ts';
 import { getState, setState } from './sync.ts';
 
-const FREE_MAIL = new Set(['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'proton.me', 'protonmail.com', 'aol.com', 'live.com', 'zoho.com']);
+import { businessMailDomain } from './contact-integrity.ts';
 const PAGE = 100;
 const STATUS_FOR: Record<string, string> = { unanswered_enquiry: 'replied', unfinished_negotiation: 'in_conversation', interested_gone_quiet: 'in_conversation', sent_no_reply: 'contacted' };
 
@@ -55,7 +55,7 @@ export async function runRecovery(env: Env, opts: { pages?: number } = {}): Prom
   for (const h of hardStops) {
     const dom = emailDomain(h.email);
     await env.DB.prepare('INSERT OR IGNORE INTO suppressions(value,kind,reason,source,created_at) VALUES(?,?,?,?,?)').bind(h.email, 'email', h.reason, 'mailbox history', now()).run();
-    if (h.reason !== 'bounced' && dom && !FREE_MAIL.has(dom)) await env.DB.prepare('INSERT OR IGNORE INTO suppressions(value,kind,reason,source,created_at) VALUES(?,?,?,?,?)').bind('@' + dom, 'domain', h.reason, 'mailbox history', now()).run();
+    if (h.reason !== 'bounced' && businessMailDomain(h.email)) await env.DB.prepare('INSERT OR IGNORE INTO suppressions(value,kind,reason,source,created_at) VALUES(?,?,?,?,?)').bind('@' + dom, 'domain', h.reason, 'mailbox history', now()).run();
     await env.DB.prepare("UPDATE prospects SET status=?, updated_at=? WHERE contact_email=? AND status NOT IN ('won','lost','declined','unsubscribed','bounced')").bind(h.reason, now(), h.email).run();
     rep.stopped++;
   }
@@ -81,13 +81,13 @@ export async function runRecovery(env: Env, opts: { pages?: number } = {}): Prom
       rep.updated++;
     } else {
       const ref = `zoho-mail://${c.lastDirection === 'in' ? 'inbox' : 'sent'}/${c.lastDirection === 'in' ? c.lastInboundId : c.lastOutboundId}`;
-      const dom = emailDomain(c.email); const company = FREE_MAIL.has(dom) ? `Contact ${c.email.split('@')[0]}` : dom.split('.')[0].replace(/^./, (x) => x.toUpperCase());
+      const dom = emailDomain(c.email); const company = !businessMailDomain(c.email) ? `Contact ${c.email.split('@')[0]}` : dom.split('.')[0].replace(/^./, (x) => x.toUpperCase());
       const facts = c.evidence.map((e) => ({ claim: `${e.dir === 'in' ? 'Received' : 'You sent'} on ${new Date(e.at * 1000).toISOString().slice(0, 10)}: "${e.text}"`, source: `zoho-mail://${e.dir === 'in' ? 'inbox' : 'sent'}/${e.id}` }));
       const assumptions = [{ claim: `Opportunity type: ${CATEGORY_LABEL[c.category]}`, basis: c.reason }, ...(ms[0] ? [{ claim: `Best matching offer: ${ms[0].name}`, basis: `Match ${ms[0].score}/100 from the conversation text` }] : [])];
       const r = await env.DB.prepare(
         `INSERT OR IGNORE INTO prospects(company,domain,contact_email,contact_source_url,source_url,source_title,published_at,evidence,intent_signals,facts,assumptions,availability,country,timezone,segment,score,score_breakdown,status,origin,created_at,updated_at,offer_id,offer_match,priority_score,discovery_mode,track,mode_data)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).bind(company, FREE_MAIL.has(dom) ? '' : dom, c.email, ref, ref, c.subject.slice(0, 200), dateOf, text.slice(0, 1500), JSON.stringify([{ type: 'recovery', quote: c.evidence.at(-1)?.text ?? '' }]), JSON.stringify(facts), JSON.stringify(assumptions),
+      ).bind(company, businessMailDomain(c.email), c.email, ref, ref, c.subject.slice(0, 200), dateOf, text.slice(0, 1500), JSON.stringify([{ type: 'recovery', quote: c.evidence.at(-1)?.text ?? '' }]), JSON.stringify(facts), JSON.stringify(assumptions),
         'unknown', '', '', inferSegment(text), c.score, JSON.stringify({ recovery: { points: c.score, max: 100, why: c.reason } }), STATUS_FOR[c.category], 'zoho_history', now(), now(), ms[0]?.offerId ?? 0,
         JSON.stringify(ms.slice(0, 3).map((m) => ({ offer_id: m.offerId, name: m.name, score: m.score, reasons: m.reasons.slice(0, 4) }))), c.score, 'recovery', 'recovery', JSON.stringify({ recovery: recData })).run();
       pid = r.meta.last_row_id as number; created = !!r.meta.changes; if (created) rep.created++;

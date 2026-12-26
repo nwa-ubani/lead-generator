@@ -220,7 +220,12 @@ export async function listMessages(env: Env, folder: 'inbox' | 'sent', limit = 5
   const folderId = folder === 'inbox' ? f.inbox : f.sent;
   const qs = new URLSearchParams({ folderId, start: String(start), limit: String(Math.min(200, limit)), sortBy: 'date', sortorder: 'false', includeto: 'true' });
   const body = await zfetch(env, `/api/accounts/${id}/messages/view?${qs}`);
-  const list: any[] = Array.isArray(body.data) ? body.data : [];
+  // An absent/malformed provider payload is not an empty mailbox. Never treat it as a successful sync.
+  if (!Array.isArray(body.data)) throw new ZohoError('Zoho returned an invalid message list. Mailbox coverage is unknown.');
+  const list: any[] = body.data;
+  if (list.some(m => !m || !m.messageId || !(Number(m.receivedTime ?? m.sentDateInGMT ?? 0) > 0))) {
+    throw new ZohoError('Zoho returned a message without an ID or timestamp. Mailbox coverage is unknown.');
+  }
   return list.map((m) => {
     const rawTime = Number(m.receivedTime ?? m.sentDateInGMT ?? 0);
     return {

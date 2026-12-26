@@ -5,9 +5,12 @@ import { getProfile, blockedSets } from './discovery.ts';
 import { inWindow, nextSlot } from './schedule.ts';
 import { audit, bounded, emailDomain, localDate, normEmail, now, validEmail } from './util.ts';
 import { ZohoError, sendMail, senderMatchesMailbox } from './zoho.ts';
-import { syncMailbox } from './sync.ts';
+import { syncMailbox, getState } from './sync.ts';
 import { listOffers } from './offers.ts';
 import { matchOffers } from './offers-core.ts';
+import { businessMailDomain, hasPublishedContact } from './contact-integrity.ts';
+import { checkMailDomain, knownNoMail } from './mail-domain.ts';
+import { isThirdPartyHost } from './classify.ts';
 
 export type Mode = 'manual' | 'batch' | 'autopilot';
 
@@ -42,16 +45,25 @@ export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
   const why: string[] = [];
   const to = normEmail(m.to_email);
   if (!validEmail(to)) why.push('Recipient address is not valid');
+  if (to !== normEmail(p.contact_email || '')) why.push('The prospect contact changed after drafting; create a new draft');
+  if (knownNoMail(p)) why.push('Research found that the recipient domain does not accept mail. Recheck the contact or use another channel.');
+  if (m.kind !== 'reply' && !hasPublishedContact(p)) why.push('No evidenced public contact email');
+  if (m.kind !== 'reply' && (p.queue === 'rejected' || p.availability === 'closed')) why.push('Opportunity is closed or rejected');
   const dead = m.kind === 'reply' ? ['declined', 'bounced', 'unsubscribed', 'rejected', 'duplicate'] : ['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate', 'in_conversation', 'quote_sent'];
   if (dead.includes(p.status)) why.push('Prospect status is ' + p.status);
-  const sup = await env.DB.prepare('SELECT reason FROM suppressions WHERE value IN (?,?)').bind(to, '@' + emailDomain(to)).first<{ reason: string }>();
+  const suppressions = (await env.DB.prepare('SELECT reason FROM suppressions WHERE value IN (?,?)').bind(to, '@' + emailDomain(to)).all<{reason:string}>()).results;
+  const sup = suppressions.find(s => s.reason !== 'replied') ?? suppressions[0];
   // A person who replied may still receive a human-approved reply; every automated message stays blocked.
   if (sup && !(m.kind === 'reply' && sup.reason === 'replied')) why.push('Contact is suppressed (' + sup.reason + ')');
+  if (m.kind === 'followup' && Number((await getState(env, 'snooze_' + p.id))?.v || 0) > now()) why.push('Recipient is out of office; follow-up is snoozed');
   if (m.kind === 'initial') {
+    const bizDomain = businessMailDomain(to);
+    const pattern = bizDomain;
+    const site = p.domain && !isThirdPartyHost(p.domain) ? p.domain : '';
     const prior = await env.DB.prepare(
-      "SELECT 1 FROM messages WHERE id<>? AND status IN ('sent','sending','uncertain') AND (lower(to_email)=? OR lower(to_email) LIKE ?)",
-    ).bind(m.id, to, '%@' + emailDomain(to)).first();
-    const priorSent = await env.DB.prepare("SELECT 1 FROM mail_events WHERE folder='sent' AND (to_addr=? OR to_addr LIKE ?)").bind(to, '%@' + emailDomain(to)).first();
+      "SELECT 1 FROM messages m JOIN prospects q ON q.id=m.prospect_id WHERE m.id<>? AND m.status IN ('sent','sending','uncertain') AND (lower(m.to_email)=? OR (?<>'' AND substr(lower(m.to_email),instr(m.to_email,'@')+1)=?) OR (?<>'' AND q.domain=?))",
+    ).bind(m.id, to, pattern, pattern, site, site).first();
+    const priorSent = await env.DB.prepare("SELECT 1 FROM mail_events WHERE folder='sent' AND (lower(to_addr)=? OR (?<>'' AND substr(lower(to_addr),instr(to_addr,'@')+1)=?))").bind(to, pattern, pattern).first();
     if (prior || priorSent) why.push('This business has already been contacted (found in sent history)');
   }
   return why;
@@ -62,7 +74,8 @@ export async function createDraft(env: Env, prospectId: number, step: 'initial' 
   if (!p) throw new HttpError(404, 'Prospect not found');
   if (p.queue === 'rejected') throw new HttpError(409, 'This prospect was rejected' + (p.reject_reason ? ': ' + p.reject_reason : '') + ' Restore it first if you disagree.');
   if (!p.contact_email) throw new HttpError(400, 'No verified public contact email. Run research first or add one with its source.');
-  if (p.email_kind === 'guessed') throw new HttpError(409, 'The only email on file is a guess. Find a published address before drafting.');
+  if (knownNoMail(p)) throw new HttpError(409, 'This email domain was found not to accept mail. Research another published contact or use a form.');
+  if (!hasPublishedContact(p) && p.track !== 'recovery') throw new HttpError(409, 'The email lacks a published source or verification. Find a published address before drafting.');
   if (p.track === 'recovery') throw new HttpError(409, 'This prospect comes from your mailbox history. Use "Draft follow-up" so the message is a threaded reply that you approve.');
   if (['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate'].includes(p.status)) throw new HttpError(409, 'This prospect is ' + p.status + ' and cannot receive outreach.');
   if (p.track === 'inferred' && step !== 'initial') throw new HttpError(409, 'Inferred opportunities get one considered first message and no automatic follow-ups.');
@@ -78,7 +91,7 @@ export async function createDraft(env: Env, prospectId: number, step: 'initial' 
     const sameBiz = await env.DB.prepare(
       `SELECT m.id FROM messages m JOIN prospects q ON q.id=m.prospect_id WHERE q.id<>? AND m.kind='initial' AND m.status NOT IN ('cancelled','blocked','failed')
          AND ((q.domain<>'' AND q.domain=?) OR lower(m.to_email)=lower(?)) LIMIT 1`,
-    ).bind(prospectId, p.domain || '\u0000', p.contact_email).first();
+    ).bind(prospectId, p.domain && !isThirdPartyHost(p.domain) ? p.domain : '\u0000', p.contact_email).first();
     if (sameBiz) throw new HttpError(409, 'This business already has an outreach message (found through another offer or listing). It will not be contacted twice.');
   }
   const offers = await listOffers(env, true);
@@ -216,6 +229,12 @@ export interface TickReport { synced: boolean; syncError?: string; sent: number;
  * 3. send due messages, each re-checked immediately before sending
  */
 export async function tick(env: Env): Promise<TickReport> {
+  const token = crypto.randomUUID();
+  const lease = await env.DB.prepare("INSERT INTO sync_state(k,v,updated_at) VALUES('outreach_lease',?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at WHERE sync_state.updated_at<?").bind(token,now(),now()-900).run();
+  if (!lease.meta.changes) return {synced:false,sent:0,blocked:0,skipped:['Another scheduler run is still active'],autoApproved:0,followupsDrafted:0};
+  try {return await tickInner(env);} finally {await env.DB.prepare("DELETE FROM sync_state WHERE k='outreach_lease' AND v=?").bind(token).run();}
+}
+async function tickInner(env: Env): Promise<TickReport> {
   const rep: TickReport = { synced: false, sent: 0, blocked: 0, skipped: [], autoApproved: 0, followupsDrafted: 0 };
   const zohoConnected = !!(await getSetting(env, 'zoho_refresh_token'));
   if (zohoConnected) {
@@ -254,6 +273,7 @@ async function planFollowups(env: Env, c: Awaited<ReturnType<typeof control>>, r
   for (const r of rows) {
     if (r.fu >= c.maxFollowups || !r.last_sent) continue;
     if (now() - r.last_sent < c.gapDays * 86400) continue;
+    if (Number((await getState(env, 'snooze_' + r.id))?.v || 0) > now()) continue;
     const step = r.fu === 0 ? 'followup1' : 'followup2';
     try { await createDraft(env, r.id, step); rep.followupsDrafted++; } catch { /* already drafted or not eligible */ }
   }
@@ -311,13 +331,18 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
   const why = await eligibility(env, m, p);
   if (why.length) return block(why.join('; '));
 
-  if (m.kind === 'followup') {
-    // Fail closed: a fresh, successful mailbox sync must precede every follow-up.
-    if (!syncedThisTick) {
-      try { await syncMailbox(env); } catch (e: any) { return block('Mailbox sync failed, so the follow-up was not sent: ' + e.message.slice(0, 200)); }
+  if (m.kind === 'initial' || m.kind === 'followup' || m.kind === 'reply') {
+    // Fail closed: before any send, verify the mailbox for existing contact, reply or opt-out.
+    if (!syncedThisTick || now()-Number((await getState(env,'last_ok'))?.v || 0)>120 || (await getState(env,'last_error'))?.v) {
+      try { await syncMailbox(env); } catch (e: any) { return block('Mailbox sync failed, so the message was not sent: ' + e.message.slice(0, 200)); }
     }
+    const current = await env.DB.prepare('SELECT status,scheduled_at FROM messages WHERE id=?').bind(id).first<any>();
+    if (current?.status !== 'scheduled') return 'no longer scheduled';
+    if (current.scheduled_at > now()) return 'rescheduled after mailbox sync';
     const again = await eligibility(env, m, (await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(m.prospect_id).first<any>()));
     if (again.length) return block(again.join('; '));
+  }
+  if (m.kind === 'followup') {
     if (p.status !== 'contacted') return block('Prospect is no longer in the contacted state (' + p.status + ')');
     const last = await env.DB.prepare("SELECT max(sent_at) t FROM messages WHERE prospect_id=? AND status='sent'").bind(p.id).first<any>();
     if (now() - (last?.t ?? 0) < c.gapDays * 86400 - 60) return block('Minimum gap between messages has not elapsed');
@@ -327,7 +352,24 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
   } catch (e: any) { return block('Could not verify the Zoho mailbox: ' + e.message.slice(0, 200)); }
 
   // Claim the message atomically so concurrent runs can never send it twice.
-  const claim = await env.DB.prepare("UPDATE messages SET status='sending', attempts=attempts+1, updated_at=? WHERE id=? AND status='scheduled'").bind(now(), id).run();
+  // DNS preflight prevents sends to explicitly invalid domains. An MX record is not mailbox verification.
+  const dns = await checkMailDomain(env, m.to_email);
+  if (dns.status === 'no_mail') return block(dns.reason);
+  // Initial sends must also atomically exclude an already claimed/sent message for this business.
+  const to = normEmail(m.to_email), biz = businessMailDomain(to), site = p.domain && !isThirdPartyHost(p.domain) ? p.domain : '';
+  const claim = await env.DB.prepare(`UPDATE messages SET status='sending', attempts=attempts+1, updated_at=?
+    WHERE id=? AND status='scheduled' AND scheduled_at<=?
+    AND EXISTS(SELECT 1 FROM settings WHERE k='send_enabled' AND v='1')
+    AND NOT EXISTS(SELECT 1 FROM settings WHERE k='paused' AND v='1')
+    AND EXISTS(SELECT 1 FROM prospects p WHERE p.id=messages.prospect_id AND lower(p.contact_email)=?
+      AND p.status NOT IN ('declined','bounced','unsubscribed','rejected','duplicate')
+      AND (?='reply' OR p.status NOT IN ('replied','in_conversation','quote_sent','won','lost')))
+    AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE s.value IN (?,?) AND (?<>'reply' OR s.reason<>'replied'))
+    AND (?<>'initial' OR NOT EXISTS(
+      SELECT 1 FROM messages other JOIN prospects q ON q.id=other.prospect_id
+      WHERE other.id<>? AND other.status IN ('sent','sending','uncertain')
+      AND (lower(other.to_email)=? OR (?<>'' AND substr(lower(other.to_email),instr(other.to_email,'@')+1)=?) OR (?<>'' AND q.domain=?))
+    ))`).bind(now(), id, now(), to, m.kind, to, '@'+emailDomain(to), m.kind, m.kind, id, to, biz, biz, site, site).run();
   if (!claim.meta.changes) return 'claimed by another run';
 
   let replyTo = '';
@@ -340,24 +382,27 @@ export async function sendOne(env: Env, id: number, syncedThisTick: boolean): Pr
     const parent = await env.DB.prepare('SELECT zoho_message_id, subject FROM messages WHERE id=?').bind(m.parent_message_id).first<any>();
     if (parent?.zoho_message_id) { replyTo = parent.zoho_message_id; subject = parent.subject.startsWith('Re:') ? parent.subject : 'Re: ' + parent.subject; }
   }
+  let accepted = false;
   try {
     const r = await sendMail(env, { to: m.to_email, subject, content: m.body, replyToMessageId: replyTo || undefined });
+    accepted = true;
     await env.DB.batch([
       env.DB.prepare("UPDATE messages SET status='sent', sent_at=?, zoho_message_id=?, zoho_thread_id=?, threaded=?, subject=?, error='', updated_at=? WHERE id=?")
         .bind(now(), r.messageId, r.threadId, replyTo ? 1 : 0, subject, now(), id),
       m.kind === 'reply'
         ? env.DB.prepare("UPDATE prospects SET status=CASE WHEN status='replied' THEN 'in_conversation' ELSE status END, updated_at=? WHERE id=?").bind(now(), p.id)
-        : env.DB.prepare("UPDATE prospects SET status='contacted', updated_at=? WHERE id=?").bind(now(), p.id),
+        : env.DB.prepare("UPDATE prospects SET status=CASE WHEN status IN ('discovered','needs_contact','qualified','drafted','scheduled','contacted') THEN 'contacted' ELSE status END, updated_at=? WHERE id=?").bind(now(), p.id),
     ]);
     await audit(env, 'sent', `message ${id} to ${m.to_email.split('@')[1]}`);
     return 'sent';
   } catch (e: any) {
-    if (e instanceof ZohoError && e.uncertain) {
+    if (accepted || (e instanceof ZohoError && e.uncertain)) {
       // Never retry automatically: the email may or may not have left.
-      await env.DB.prepare("UPDATE messages SET status='uncertain', error=?, sent_at=0, updated_at=? WHERE id=?")
-        .bind('Send outcome unknown. Check the Zoho Sent folder before doing anything else. ' + e.message.slice(0, 160), now(), id).run();
+      await env.DB.prepare("UPDATE messages SET status='uncertain', error=?, sent_at=0 WHERE id=? AND status='sending'")
+        .bind('Send outcome unknown. Check the Zoho Sent folder before doing anything else. ' + String(e.message).slice(0, 160), id).run();
       await audit(env, 'send_uncertain', `message ${id}`);
-      return 'uncertain';
+      const persisted = await env.DB.prepare('SELECT status FROM messages WHERE id=?').bind(id).first<{status:string}>();
+      return persisted?.status === 'sent' ? 'sent' : 'uncertain';
     }
     await env.DB.prepare("UPDATE messages SET status='failed', error=?, updated_at=? WHERE id=?").bind(String(e.message).slice(0, 300), now(), id).run();
     await audit(env, 'send_failed', `message ${id}: ${String(e.message).slice(0, 200)}`);
@@ -393,7 +438,7 @@ export async function resolveUncertain(env: Env, id: number, outcome: string) {
   if (outcome === 'sent') {
     await env.DB.batch([
       env.DB.prepare("UPDATE messages SET status='sent', sent_at=?, error='Confirmed sent by owner', updated_at=? WHERE id=?").bind(now(), now(), id),
-      m.kind === 'reply' ? env.DB.prepare('SELECT 1') : env.DB.prepare("UPDATE prospects SET status='contacted', updated_at=? WHERE id=?").bind(now(), m.prospect_id),
+      m.kind === 'reply' ? env.DB.prepare('SELECT 1') : env.DB.prepare("UPDATE prospects SET status=CASE WHEN status IN ('discovered','needs_contact','qualified','drafted','scheduled','contacted') THEN 'contacted' ELSE status END, updated_at=? WHERE id=?").bind(now(), m.prospect_id),
     ]);
   } else if (outcome === 'not_sent') {
     await env.DB.prepare("UPDATE messages SET status='failed', error='Owner confirmed it was not sent. Create a new draft to try again.', updated_at=? WHERE id=?").bind(now(), id).run();

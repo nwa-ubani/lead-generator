@@ -478,8 +478,15 @@ async function patchProspect(env: Env, id: number, d: Record<string, any>) {
   if (d.contact_email !== undefined) {
     const e = normEmail(str(d.contact_email, 254)); const src = safeHttpUrl(d.contact_source_url);
     if (e && (!validEmail(e) || !src)) throw new HttpError(400, 'A contact email needs a valid address and the public page where it was found');
-    await env.DB.prepare('UPDATE prospects SET contact_email=?, contact_source_url=?, contact_name=COALESCE(?,contact_name), contact_role=COALESCE(?,contact_role), status=CASE WHEN ?<>\'\' AND status=\'needs_contact\' THEN \'qualified\' ELSE status END, updated_at=? WHERE id=?')
-      .bind(e, src, d.contact_name === undefined ? null : str(d.contact_name, 120), d.contact_role === undefined ? null : str(d.contact_role, 80), e, now(), id).run();
+    if (e && await env.DB.prepare("SELECT 1 FROM prospects WHERE id<>? AND lower(contact_email)=?").bind(id,e).first()) throw new HttpError(409, 'This address is already attached to another prospect.');
+    if (e && await env.DB.prepare('SELECT 1 FROM suppressions WHERE value IN (?,?)').bind(e, '@' + emailDomain(e)).first()) throw new HttpError(409, 'This contact is suppressed.');
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE prospects SET contact_email=?, contact_source_url=?, contact_name=COALESCE(?,contact_name), contact_role=COALESCE(?,contact_role),
+      email_kind=?, contact_route=?, contact_detail=?, queue=CASE WHEN queue='rejected' THEN queue WHEN ?<>'' THEN 'contactable' ELSE 'qualified' END,
+      status=CASE WHEN status IN ('needs_contact','qualified','drafted','scheduled') THEN CASE WHEN ?<>'' THEN 'qualified' ELSE 'needs_contact' END ELSE status END, updated_at=? WHERE id=?`)
+      .bind(e, src, d.contact_name === undefined ? null : str(d.contact_name, 120), d.contact_role === undefined ? null : str(d.contact_role, 80), e ? 'published' : '', e ? 'published_email' : 'none', e, e, e, now(), id),
+      env.DB.prepare("UPDATE messages SET status='cancelled', error='Recipient changed; draft again', updated_at=? WHERE prospect_id=? AND lower(to_email)<>? AND status IN ('scheduled','pending_approval')").bind(now(), id, e),
+    ]);
   }
   if (d.review_note !== undefined) await env.DB.prepare('UPDATE prospects SET review_note=?, updated_at=? WHERE id=?').bind(str(d.review_note, 1000), now(), id).run();
   return { ok: true };
@@ -563,7 +570,7 @@ async function integrationStatus(env: Env) {
       accountsUrl: await getSetting(env, 'zoho_accounts_url'), mailUrl: await getSetting(env, 'zoho_mail_url'), sender, bccMasked: mask(bcc), bccSet: !!bcc,
       lastTest: await test('last_test_zoho'),
     },
-    mail: { inbox: { count: inbox.n, lastAt: inbox.t ?? 0 }, sent: { count: sent.n, lastAt: sent.t ?? 0 }, unmatchedInbox: unmatched.n, lastOkAt: sync.lastOkAt, lastError: sync.lastError, lastErrorAt: sync.lastErrorAt },
+    mail: { inbox: { count: inbox.n, lastAt: inbox.t ?? 0 }, sent: { count: sent.n, lastAt: sent.t ?? 0 }, unmatchedInbox: unmatched.n, lastOkAt: sync.lastOkAt, coverageComplete: sync.coverageComplete, lastError: sync.lastError, lastErrorAt: sync.lastErrorAt },
     tavily: { configured: !!(await getSetting(env, 'tavily_api_key')), usedToday: await creditsUsedToday(env), dailyLimit: await dailyLimit(env), hardCap: Number(env.TAVILY_DAILY_HARD_CAP ?? 20), monthUsed, month, perRunBudget: Number(await getSetting(env, 'discovery_credit_budget')), searchDepth: 'basic', lastTest: await test('last_test_tavily') },
     ai: { provider: ai.provider, model: ai.model, keySet: !!ai.key, configured: aiReady(ai), baseUrl: ai.baseUrl, lastTest: await test('last_test_ai') },
     scheduler: { cron: 'Every 10 minutes', lastRun: lastRun ? { ...JSON.parse(lastRun.v), recordedAt: lastRun.at } : null },

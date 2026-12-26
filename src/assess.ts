@@ -37,7 +37,7 @@ export function assess(i: AssessInput, c: AssessCtx): Assessment {
   const contactPage = chans.find((u) => /contact|about/i.test(u) && !/linkedin|facebook|instagram|twitter|x\.com/.test(u));
   const profileUrl = chans.find((u) => /linkedin\.com|x\.com|twitter\.com/i.test(u)) ?? (/linkedin\.com/.test(host) ? i.url : undefined);
   const wantsApply = /\b(apply|send (?:your )?(?:cv|resume|portfolio)|submit (?:your )?(?:proposal|application))\b/i.test(i.text);
-  const route = contactRouteFor({ emails, formUrl, contactPage, profileUrl, applyUrl: wantsApply && isThirdPartyHost(host) && !/linkedin/.test(host) ? i.url : undefined });
+  const route = contactRouteFor({ emails, formUrl, contactPage, profileUrl, applyUrl: wantsApply && isThirdPartyHost(host) && !/linkedin/.test(host) ? i.url : undefined, guessed: i.contactEmail && i.emailPublished === false ? i.contactEmail : undefined });
   const decision = evaluate({
     cls, geo, employment, pay, identity, availability, host, text, relevance, offerName: best?.name ?? '', requestQuote: cls.signals.request,
     hasEmail: !!i.contactEmail, contactRoute: route.route, researched: !!i.researched, track: i.track ?? 'explicit',

@@ -270,7 +270,10 @@ const ASSET = /\.(png|jpe?g|gif|svg|webp|css|js)$/i;
 const PREF = ['marketing', 'growth', 'partnerships', 'partner', 'sales', 'hello', 'hi', 'contact', 'info', 'team', 'support'];
 
 export function extractEmails(html: string, siteHost: string): { email: string; official: boolean }[] {
-  const decoded = html.replace(/&#64;|&commat;|\[at\]|\(at\)/gi, '@').replace(/%40/g, '@');
+  // Do not mistake analytics/configuration, comments or hidden template examples for published contacts.
+  const visible = html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+  const mailtos = [...visible.matchAll(/href\s*=\s*["']mailto:([^"'?]+)[^"']*["']/gi)].map(m => m[1]).join(' ');
+  const decoded = (visible.replace(/<[^>]+>/g, ' ') + ' ' + mailtos).replace(/&#64;|&commat;|\[at\]|\(at\)/gi, '@').replace(/%40/g, '@');
   const found = new Set<string>();
   for (const m of decoded.matchAll(EMAIL_FIND)) found.add(m[0].toLowerCase().replace(/\.+$/, ''));
   const out = [...found].filter((e) => {
@@ -311,4 +314,22 @@ export function safePublicHost(host: string): boolean {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) return false;
   if (/(^|\.)(localhost|local|internal|lan|home|corp)$/i.test(host)) return false;
   return /^[a-z0-9.-]+$/i.test(host);
+}
+
+/** Follow only explicitly linked, same-site contact pages, never arbitrary third-party links. */
+export function contactLinks(html: string, pageUrl: string): string[] {
+  const page = new URL(pageUrl);
+  const links = new Set<string>();
+  const content = html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+  for (const m of content.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    try {
+      const u = new URL(m[1],page);
+      if (u.protocol !== 'https:' || u.hostname.replace(/^www\./,'') !== page.hostname.replace(/^www\./,'') || u.username || u.password || u.pathname === '/') continue;
+      if (!/(?:contact|about|careers|career|team|partner|work-with-us|hire-us|enquir|request-a-quote)/i.test(u.pathname + ' ' + m[2].replace(/<[^>]+>/g,' '))) continue;
+      u.hash = ''; u.search = '';
+      links.add(u.pathname);
+    } catch { /* malformed URL */ }
+    if (links.size >= 5) break;
+  }
+  return [...links];
 }

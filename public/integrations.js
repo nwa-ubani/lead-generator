@@ -42,7 +42,7 @@
           <div class="stat"><small>Connection</small><b style="font-size:17px">${ok(zStatus[1], zStatus[0])}</b><small>${z.accountIdKnown ? 'Mailbox account id found' : 'Account id not found yet'}</small></div>
           <div class="stat"><small>Inbox sync</small><b>${m.inbox.count}</b><small>messages stored · latest ${E(m.inbox.lastAt ? fmt(m.inbox.lastAt, tz) : 'none')}</small></div>
           <div class="stat"><small>Sent sync</small><b>${m.sent.count}</b><small>messages stored · latest ${E(m.sent.lastAt ? fmt(m.sent.lastAt, tz) : 'none')}</small></div>
-          <div class="stat"><small>Last successful sync</small><b style="font-size:17px">${E(m.lastOkAt ? fmt(m.lastOkAt, tz) : 'never')}</b><small>${m.lastError ? '<b>Error:</b> ' + E(m.lastError.slice(0, 120)) : 'No sync error recorded'}</small></div>
+          <div class="stat"><small>Last successful sync</small><b style="font-size:17px">${E(m.lastOkAt ? fmt(m.lastOkAt, tz) : 'never')}</b><small>${m.lastError ? '<b>Error:</b> ' + E(m.lastError.slice(0, 120)) : (m.coverageComplete ? 'Mailbox coverage confirmed' : 'Mailbox coverage not confirmed; sending blocked')}</small></div>
         </div>
         ${m.unmatchedInbox ? `<p class="muted">${m.unmatchedInbox} inbox message(s) are not linked to any prospect. See Conversations.</p>` : ''}</section>
 

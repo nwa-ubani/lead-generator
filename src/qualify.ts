@@ -6,6 +6,8 @@ import { assess, type Assessment } from './assess.ts';
 import { sellerFrom, QUEUE_LABEL, statusFor } from './qualify-core.ts';
 import { CLASS_LABEL, isThirdPartyHost, sameOpportunity } from './classify.ts';
 import { audit, now, domainOf, bounded } from './util.ts';
+import { knownNoMail } from './mail-domain.ts';
+import { hasPublishedContact } from './contact-integrity.ts';
 import { getSetting } from './settings.ts';
 import { creditsUsedToday, dailyLimit, today as tavilyToday } from './tavily.ts';
 import { enrichProspect, competitorDomains } from './discovery.ts';
@@ -22,7 +24,7 @@ export function assessRow(p: any, ctx: Awaited<ReturnType<typeof qualifyCtx>>): 
   const rj = safeJson(p.research_json);
   return assess({
     url: p.source_url, title: p.source_title, text: (p.evidence || '') + ' ' + (rj.pageText || ''), published: p.published_at, mode: (p.discovery_mode || 'explicit') as any, track: p.track,
-    contactEmail: p.contact_email || '', emailPublished: p.email_kind !== 'guessed', channels: safeJson(p.other_channels, []), researched: p.research_state === 'done',
+    contactEmail: knownNoMail(p) ? '' : p.contact_email || '', emailPublished: hasPublishedContact(p) && !knownNoMail(p), channels: safeJson(p.other_channels, []), researched: p.research_state === 'done',
     officialDomain: p.domain && !isThirdPartyHost(p.domain) && p.research_state === 'done' ? p.domain : '', companyOverride: p.research_state === 'done' && p.company && !/^(Unknown|Unidentified)/.test(p.company) ? p.company : '',
   }, ctx);
 }
@@ -106,10 +108,12 @@ export async function funnel(env: Env) {
   const reserve = bounded(await getSetting(env, 'research_reserve'), 0, 20, 8);
   const qn = (k: string) => queues.find((r: any) => r.queue === k)?.n ?? 0;
   const actionable = qn('contactable') + qn('outreach_ready');
+  const routes = (await env.DB.prepare("SELECT contact_route route, COUNT(*) n FROM prospects WHERE track<>'recovery' AND queue IN ('qualified','contactable','outreach_ready') AND status NOT IN ('duplicate','rejected') GROUP BY contact_route").all<any>()).results;
+  const manualRoutes = routes.filter(r => ['application_form','apply_via_source','contact_page','professional_profile'].includes(r.route)).reduce((n,r) => n+Number(r.n),0);
   const credits = (runs.c ?? 0) + (runs.rc ?? 0);
   return {
     stages: [
-      { key: 'raw', label: 'Raw search results', n: raw.n ?? 0, note: 'Every result is logged, whatever happened to it' },
+      { key: 'raw', label: 'Unique source results per run', n: raw.n ?? 0, note: 'Repeated hits in a run are counted once; older runs may have incomplete logs.' },
       { key: 'rejected', label: 'Rejected', n: qn('rejected') + (rawBy.find((r: any) => r.decision === 'rejected')?.n ?? 0), note: 'Not eligible or not a buyer. Reasons shown below' },
       { key: 'research', label: 'Research candidates', n: qn('research'), note: 'Promising, but identity, contact or eligibility is unconfirmed' },
       { key: 'qualified', label: 'Qualified prospects', n: qn('qualified') + actionable, note: 'Eligible and researched' },
@@ -118,10 +122,11 @@ export async function funnel(env: Env) {
       { key: 'conversations', label: 'Conversations', n: conv.n ?? 0, note: '' },
       { key: 'sales', label: 'Sales', n: sales.n ?? 0, note: '' },
     ],
+    contactRoutes: routes, manualRoutes,
     sources: rawBy.reduce((m: any, r: any) => ({ ...m, [r.decision]: r.n }), {}),
     rejectedByClass: rawRej.map((r: any) => ({ cls: r.c, label: CLASS_LABEL[r.c as keyof typeof CLASS_LABEL] ?? r.c, n: r.n })),
     rejectedByReason: rejReasons.map((r: any) => ({ stage: r.s, reason: r.r, n: r.n })),
-    efficiency: { creditsAllTime: credits, rawResults: raw.n ?? 0, actionable, creditsPerActionable: actionable ? Math.round((credits / actionable) * 10) / 10 : null, keepRate: raw.n ? Math.round((actionable / raw.n) * 1000) / 10 : 0 },
+    efficiency: { creditsAllTime: credits, rawResults: raw.n ?? 0, providerHits: runs.seen ?? 0, actionable, creditsPerActionable: actionable ? Math.round((credits / actionable) * 10) / 10 : null, keepRate: raw.n ? Math.round((actionable / raw.n) * 1000) / 10 : 0 },
     credits: { limit, used, remaining: Math.max(0, limit - used), researchUsed: ru.r ?? 0, discoveryUsed: used - (ru.r ?? 0), reserve, discoveryCap: Math.max(0, limit - reserve) },
     queueLabels: QUEUE_LABEL,
   };
