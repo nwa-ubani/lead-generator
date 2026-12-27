@@ -27,3 +27,16 @@ test('manual radar: validates local/private URLs and unsupported evidence',()=>{
  assert.throws(()=>normalizeSource({...source,eligibilityNotes:''},t));
  assert.throws(()=>normalizeSource({...source,contactEvidence:''},t));
 });
+
+test('direct requests without due date need original, recently published and verified evidence',()=>{
+ const row={...source,type:'agency_contract',deadline:'',publishedOn:'2026-12-24',route:'published_dm',contact:'https://buyer.example/contact',contactEvidence:'Founder invited DMs'};
+ const r=normalizeSource(row,t);
+ assert.equal(evaluateSource(r,t).status,'review_ready');
+ assert.equal(evaluateSource({...r,publishedOn:'2026-12-19'},t).status,'research');
+ assert.equal(evaluateSource({...r,type:'procurement'},t).status,'research');
+ assert.equal(evaluateSource({...r,source:'authorized_repost'},t).status,'research');
+ assert.equal(evaluateSource({...r,availability:'unknown'},t).status,'research');
+ assert.throws(()=>normalizeSource({...row,publishedOn:'2026-12-28'},t),/Publication date/);
+ assert.throws(()=>normalizeSource({...row,type:'agency contract'},t),/Invalid request type/);
+ assert.throws(()=>normalizeSource({...row,route:'published email'},t),/Invalid response route/);
+});

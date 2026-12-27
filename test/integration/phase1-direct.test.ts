@@ -362,10 +362,32 @@ test('Source radar: authenticated isolated staging ledger, dedupe and no provide
   let r=await good('GET','/api/source-intake');
   assert.equal(r.stats.reviewed,2);assert.equal(r.stats.uniqueBuyers,1);assert.equal(r.stats.reviewReady,1);assert.equal(r.stats.creditsUsed,0);
   assert.ok(r.records.some((x:any)=>x.notes==='Updated review'));
+  assert.equal((await req('GET','/api/source-intake/pipeline',undefined,{ENV_NAME:'production'})).status,404);
+  let pipeline=await good('GET','/api/source-intake/pipeline');
+  assert.equal(pipeline.stats.ready,0);assert.equal(pipeline.stats.held,1);
+  db.sqlite.prepare("INSERT INTO offers(name,status,created_at,updated_at) VALUES('CRM automation','active',0,0)").run();
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,1);
+  assert.equal(pipeline.ready[0].brief.buyer,'Mock Buyer');assert.match(pipeline.ready[0].next,/proposal/i);
+  const second={...record,url:'https://buyer.example/another',reference:'lot-3',title:'Another qualified lot'};
+  await good('POST','/api/source-intake',{records:[second]});
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,1);assert.equal(pipeline.stats.held,1);
+  // Pausing the exact offer invalidates the ready lane, without altering the source.
+  db.sqlite.prepare("UPDATE offers SET status='paused' WHERE name='CRM automation'").run();
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);assert.equal(pipeline.stats.held,2);
+  db.sqlite.prepare("UPDATE offers SET status='active' WHERE name='CRM automation'").run();
+  // A legacy deal on the same business prevents a second handover.
+  db.sqlite.prepare("INSERT INTO workspace(id,data,version,updated_at) VALUES(1,?,1,0)").run(JSON.stringify({leads:[{name:'Mock Buyer',source:'https://buyer.example/old',email:'other@buyer.example'}]}));
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);
+  db.sqlite.prepare('DELETE FROM workspace WHERE id=1').run();
+  // Unknown imported enum values fail atomically instead of silently turning into other/none.
+  const bad=await req('POST','/api/source-intake',{records:[{...record,reference:'wrong',route:'published email'}]});
+  assert.equal(bad.status,400);assert.match(bad.data.error,/Invalid response route/);
+
   assert.equal((db.sqlite.prepare('SELECT count(*) n FROM prospects').get() as any).n,0);
   assert.equal((db.sqlite.prepare('SELECT count(*) n FROM messages').get() as any).n,0);
   assert.equal((db.sqlite.prepare('SELECT count(*) n FROM search_usage').get() as any).n,0);
   db.sqlite.prepare("INSERT INTO suppressions(value,kind,reason,source,created_at) VALUES(?,'email','replied','mock',0)").run('team@buyer.example');
-  r=await good('GET','/api/source-intake');assert.equal(r.stats.reviewReady,0);assert.equal(r.stats.blocked,2);
+  r=await good('GET','/api/source-intake');assert.equal(r.stats.reviewReady,0);assert.equal(r.stats.blocked,3);
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);
  }finally{globalThis.fetch=old;db.sqlite.close();}
 });

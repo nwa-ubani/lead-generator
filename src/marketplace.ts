@@ -1,3 +1,4 @@
+import { isStaging } from './staging.ts';
 // Port of the V2 buyer marketplace and live-source search to the Worker + D1.
 import { type Env, HttpError } from './types.ts';
 import { constantTimeEqual, randomToken, sha256Hex } from './crypto.ts';
@@ -67,7 +68,7 @@ export async function status(env: Env, signedIn: boolean) {
   if (!signedIn) return { server: true, signedIn: false };
   const { aiConfig, aiReady } = await import('./ai.ts');
   const tav = !!(await getSetting(env, 'tavily_api_key'));
-  return { server: true, signedIn: true, brave: tav, tavily: tav, ai: aiReady(await aiConfig(env)) };
+  return { server: true, signedIn: true, staging:isStaging(env), brave: tav, tavily: tav, ai: aiReady(await aiConfig(env)) };
 }
 
 const CONTACT_RE = /\b[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}\b|\b\+?\d[\d ()-]{8,}\d\b/;
