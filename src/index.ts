@@ -20,6 +20,7 @@ import * as market from './marketplace.ts';
 import { constantTimeEqual } from './crypto.ts';
 import { ASSETS } from './assets.generated.ts';
 import { isStaging, businessProspectScope } from './staging.ts';
+import { importSources, listSources } from './source-intake.ts';
 
 const SEC_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -213,6 +214,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === '/api/control/approve-campaign' && method === 'POST') { await out.approveCampaign(env, str(body.confirm, 60)); return json({ ok: true }); }
   if (path === '/api/control/disable-sending' && method === 'POST') { await out.disableSending(env); return json({ ok: true }); }
   if (path === '/api/control/run-now' && method === 'POST') return json({ ok: true, report: await runScheduled(env, 'manual') });
+
+  // Owner-reviewed direct sources (staging only; no provider calls or sending).
+  if (path === '/api/source-intake' && method === 'GET') return json(await listSources(env));
+  if (path === '/api/source-intake' && method === 'POST') return json(await importSources(env, body.records));
 
   // Discovery and prospects
   if (path === '/api/discovery/run' && method === 'POST') return json(await runDiscovery(env, discoveryOpts(body)));

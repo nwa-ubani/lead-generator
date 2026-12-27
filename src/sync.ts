@@ -124,8 +124,11 @@ export async function syncMailbox(env: Env): Promise<{ inbox: number; sent: numb
       const exact = byEmail.get(normEmail(m.from)) ?? [];
       const thread = m.threadId ? sentThreads.get(m.threadId) : undefined;
       let p = thread?.size === 1
-        ? prospects.find(x => x.id === [...thread][0] && (!exact.length || exact.some(y => x.id === y.id)))
-        : exact.length === 1 ? exact[0] : undefined;
+        // Zoho may group another participant into an existing conversation. A thread
+        // alone is not proof of identity: require the exact sender and consistent
+        // prospect association. A new participant stays unassigned for manual review.
+        ? prospects.find(x => x.id === [...thread][0] && exact.some(y => x.id === y.id))
+        : exact.length === 1 && (!thread || thread.has(exact[0].id)) ? exact[0] : undefined;
       if (cls === 'bounce') {
         const recipient = exactBounceRecipient(m.subject + ' ' + m.snippet, prospects.map(x => x.contact_email));
         const bounced = recipient ? byEmail.get(recipient) ?? [] : [];

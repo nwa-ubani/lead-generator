@@ -122,6 +122,14 @@ test('Phase 1 actual Worker API: publish evidence, sync deep history, exact repl
     due(); await ok('POST','/api/control/run-now',{});
     assert.equal(sendCalls,1);
     assert.equal((await getP(p2)).status,'contacted');
+    // A provider may group a new participant into a sent thread. Never assign by thread alone.
+    const knownThread=sent.find(m=>m.toAddress==='second@gmail.com')!.threadId;
+    addIn('unrelated-participant@example.test','Re: CRM','Not the original buyer',0,knownThread);
+    await ok('POST','/api/mail/sync',{});
+    const unrelated=(db.sqlite.prepare("SELECT prospect_id FROM mail_events WHERE from_addr=? AND folder='inbox'").get('unrelated-participant@example.test') as any);
+    assert.equal(unrelated.prospect_id,0);
+    assert.equal((await getP(p2)).status,'contacted');
+
     await ok('POST','/api/control/run-now',{});assert.equal(sendCalls,1);
     // Unrelated company employee should not be attached to someone else's lead.
     const p3=await addP('Third','maya@third.example','third.example');
@@ -332,4 +340,32 @@ test('Fresh buyer discovery uses a capped week search, verifies original sources
   const draft=await req('POST','/api/prospects/'+p.prospect_id+'/draft',{});assert.equal(draft.status,409);assert.match(draft.j.error,/original buyer request/i);
   assert.equal(send,0);const f=await ok('GET','/api/qualification/funnel');assert.equal(f.credits.used,1);assert.equal(f.stages.find((s:any)=>s.key==='qualified').n,0);
  }finally{globalThis.fetch=oldFetch;db.sqlite.close();}
+});
+
+test('Source radar: authenticated isolated staging ledger, dedupe and no provider calls',async()=>{
+ const db=new LocalD1(),env={DB:db as unknown as D1Database,MASTER_KEY:Buffer.alloc(32,5).toString('base64'),SETUP_TOKEN:'test-source-setup-token-12345',ENV_NAME:'staging'} as Env;
+ let cookie=''; const old=globalThis.fetch;globalThis.fetch=async()=>{throw Error('Source radar must never contact providers')};
+ const req=async(method:string,path:string,body?:unknown,overrides:Partial<Env>={})=>{
+   const res=await worker.fetch(new Request('http://localhost:8787'+path,{method,headers:{'X-GMNC':'1',Cookie:cookie,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)}),{...env,...overrides});
+   if(res.headers.get('Set-Cookie'))cookie=res.headers.get('Set-Cookie')!.split(';')[0];return {status:res.status,data:await res.json() as any};
+ };
+ const good=async(m:string,p:string,b?:unknown)=>{const r=await req(m,p,b);assert.ok(r.status<300,JSON.stringify(r));return r.data};
+ const date=new Date().toISOString().slice(0,10), future=new Date(Date.now()+10*86400000).toISOString().slice(0,10);
+ const record={buyer:'Mock Buyer',title:'CRM RFP',reference:'lot-1',url:'https://buyer.example/rfp?utm_source=test',type:'procurement',source:'original',checkedOn:date,deadline:future,availability:'open',evidence:'Mock opportunity seeks CRM support',offer:'CRM automation',fit:'confirmed',fitNotes:'Matched mock scope',eligibility:'confirmed',eligibilityNotes:'Mock worldwide tender accepts remote vendors',route:'published_email',contact:'team@buyer.example',contactEvidence:'Published mock procurement inbox'};
+ try{
+  assert.equal((await req('GET','/api/source-intake')).status,401);
+  await good('POST','/api/auth/setup',{email:'owner@example.test',password:'password test source radar only',setup_token:env.SETUP_TOKEN});
+  await good('POST','/api/auth/login',{email:'owner@example.test',password:'password test source radar only'});
+  assert.equal((await req('GET','/api/source-intake',undefined,{ENV_NAME:'production'})).status,404);
+  assert.equal((await req('POST','/api/source-intake',{records:[record]},{ENV_NAME:'production'})).status,404);
+  await good('POST','/api/source-intake',{records:[record,{...record,url:'https://buyer.example/rfp?utm_medium=email',notes:'Updated review'},{...record,reference:'lot-2',title:'Another lot',eligibility:'unknown'}]});
+  let r=await good('GET','/api/source-intake');
+  assert.equal(r.stats.reviewed,2);assert.equal(r.stats.uniqueBuyers,1);assert.equal(r.stats.reviewReady,1);assert.equal(r.stats.creditsUsed,0);
+  assert.ok(r.records.some((x:any)=>x.notes==='Updated review'));
+  assert.equal((db.sqlite.prepare('SELECT count(*) n FROM prospects').get() as any).n,0);
+  assert.equal((db.sqlite.prepare('SELECT count(*) n FROM messages').get() as any).n,0);
+  assert.equal((db.sqlite.prepare('SELECT count(*) n FROM search_usage').get() as any).n,0);
+  db.sqlite.prepare("INSERT INTO suppressions(value,kind,reason,source,created_at) VALUES(?,'email','replied','mock',0)").run('team@buyer.example');
+  r=await good('GET','/api/source-intake');assert.equal(r.stats.reviewReady,0);assert.equal(r.stats.blocked,2);
+ }finally{globalThis.fetch=old;db.sqlite.close();}
 });
