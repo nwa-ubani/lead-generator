@@ -18,6 +18,7 @@ export const isMode = (m: unknown): m is Mode => typeof m === 'string' && (MODE_
 
 // ---------- sources to include or avoid ----------
 export const DISCUSSION_DOMAINS = ['reddit.com', 'news.ycombinator.com', 'indiehackers.com', 'quora.com', 'stackexchange.com', 'community.hubspot.com', 'growthhackers.com', 'productboard.com'];
+export const BUYER_POST_DOMAINS = ['linkedin.com', 'reddit.com', 'indiehackers.com', 'news.ycombinator.com'];
 export const MEDIA_DOMAINS = ['techcabal.com', 'techpoint.africa', 'techcrunch.com', 'forbes.com', 'businessinsider.com', 'bloomberg.com', 'reuters.com', 'medium.com', 'substack.com', 'wikipedia.org', 'crunchbase.com', 'disrupt-africa.com', 'ventureburn.com', 'benjamindada.com', 'businessday.ng', 'nairametrics.com', 'techeconomy.ng', 'prnewswire.com', 'businesswire.com', 'globenewswire.com', 'linkedin.com', 'facebook.com', 'x.com', 'twitter.com', 'youtube.com', 'instagram.com', 'github.com'];
 export const isMediaHost = (h: string) => MEDIA_DOMAINS.some((d) => h === d || h.endsWith('.' + d));
 
@@ -60,7 +61,30 @@ export function modeQueries(mode: Mode, offer: Offer, markets: string[], count: 
   const inds = offer.industries.length ? offer.industries : [''];
   const job = (q: string, extra: Partial<SearchJob> = {}): SearchJob => ({ q, offerId: offer.id, mode, topic: 'general', timeRange: 'month', excludeDomains, ...extra });
   const demandExcludes = [...new Set([...excludeDomains,'remoterocketship.com','wowremoteteams.com','jobleads.com'])].slice(0,25);
-  if (mode === 'explicit') return offerQueries(offer, markets, count, seed, recent, strategy).map((q) => job(q,{excludeDomains:demandExcludes}));
+  // First spend goes to the original buyer's own posts, not broadly indexed advice and agencies selling the service.
+  // The last (when the run has >1 credit) can cover formal procurement/direct company sites.
+  const allowedBuyerDomains = BUYER_POST_DOMAINS.filter(d => !demandExcludes.some(x => d === x || d.endsWith('.' + x)));
+  const focused = (partner: boolean): SearchJob[] => {
+    if (!allowedBuyerDomains.length) return [];
+    const phrases = offer.searchPhrases.slice(0, 6).filter(Boolean);
+    const market = mks.some(m => /international|worldwide|global/i.test(m)) ? '' : mks[0] || '';
+    const candidates = phrases.flatMap(p => [
+      {q: partner ? `agency "looking for" "${p}" freelance ${market}` : `"looking for" "${p}" freelancer ${market}`, key:p},
+      {q: partner ? `agency "need" "${p}" contractor ${market}` : `"need help with" "${p}" ${market}`, key:p},
+      {q: partner ? `agency "join our" "${p}" freelance ${market}` : `"recommend" "${p}" consultant ${market}`, key:p},
+    ]).map(x=>({...x,q:x.q.trim().replace(/\s+/g,' ')}));
+    // Start with the main service phrase, then rotate instead of repeating a broad search.
+    const first = candidates.find(x => x.q.length<=380 && !recent.has(x.q.toLowerCase()));
+    const n = Math.max(1,count-1);
+    if (!first) return [];
+    const qs = [first.q, ...pickDistinct(candidates,n-1,seed+offer.id,new Set([...recent,first.q.toLowerCase()]))];
+    return qs.map(q=>job(q,{timeRange:'week',includeDomains:allowedBuyerDomains,excludeDomains:[]}));
+  };
+  if (mode === 'explicit') {
+    const direct=focused(false);
+    const broad=offerQueries(offer, markets, count-direct.length, seed, new Set([...recent,...direct.map(j=>j.q.toLowerCase())]), strategy);
+    return [...direct,...broad.map(q=>job(q,{excludeDomains:demandExcludes}))];
+  }
   const all: { q: string; key: string }[] = [];
   if (mode === 'problem') {
     const phrases = offer.problemPhrases.length ? offer.problemPhrases : [offer.problem.replace(/\.$/, '').toLowerCase()].filter(Boolean);
@@ -74,9 +98,9 @@ export function modeQueries(mode: Mode, offer: Offer, markets: string[], count: 
   if (mode === 'partnership') {
     // Use buyer-authored requests rather than provider advertising terms such as generic white-label services.
     for (const p of offer.searchPhrases) for (const f of PARTNER_TPL) all.push({ q: f(p, '', '').replace(/\s+/g, ' ').trim(), key: p });
-    const first = all.find(x=>x.q.length<=380 && !recent.has(x.q.toLowerCase()));
-    const picked = first ? [first.q, ...pickDistinct(all, count-1, seed+offer.id, new Set([...recent,first.q.toLowerCase()]))] : [];
-    return picked.map(q=>job(q,{excludeDomains:demandExcludes}));
+    const direct=focused(true);
+    const picked=pickDistinct(all,count-direct.length,seed+offer.id,new Set([...recent,...direct.map(j=>j.q.toLowerCase())]));
+    return [...direct,...picked.map(q=>job(q,{excludeDomains:demandExcludes}))];
   }
   // trigger
   const seasonal = seasonalTerms(today);

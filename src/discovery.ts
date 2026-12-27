@@ -18,6 +18,7 @@ import { robotsAllows } from './discovery-core.ts';
 import { assess } from './assess.ts';
 import { statusFor } from './qualify-core.ts';
 import { qualifyCtx, assessRow, applyAssessment } from './qualify.ts';
+import { verifyBuyerSource, type SourceCheck } from './buyer-source.ts';
 import { CLASS_LABEL, isThirdPartyHost, sameOpportunity, OPPORTUNITY_CLASSES, normName } from './classify.ts';
 
 export { getProfile };
@@ -163,7 +164,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
   const seen = new Map<string, { title: string; url: string; content: string; published?: string; query: string; offerId: number; mode: Mode }>();
   for (const j of jobs) {
     try {
-      const res = await tavilySearch(env, { query: j.q, maxResults: 8, timeRange: j.timeRange, topic: j.topic, includeDomains: j.includeDomains, excludeDomains: j.excludeDomains ?? excludeDomains });
+      const res = await tavilySearch(env, { query: j.q, maxResults: 8, timeRange: j.timeRange, topic: j.topic, includeDomains: j.includeDomains, excludeDomains: j.excludeDomains ?? excludeDomains, strictPublicationDate: MODES[j.mode].track==='explicit'&&j.timeRange==='week'&&!!j.includeDomains?.length });
       report.queries.push(j.q); report.creditsUsed++;
       for (const r of res) {
         report.resultsSeen++;
@@ -199,6 +200,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
   const offerById = new Map(offers.map((o) => [o.id, o]));
   const season = seasonalTerms(today);
 
+  let sourceChecks=0;
   for (const r of seen.values()) {
     const host = domainOf(r.url);
     let cls = 'irrelevant';
@@ -251,15 +253,29 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
       if (!useOffers && serviceHits(text, profile.services) < 1) { skipRaw('not relevant to our services'); continue; }
       if (mode === 'partnership') {
         const ph = extractPartnership(text);
-        if (!ph) { skipRaw('not a contractor or partnership request'); continue; }
-        signals = [{ type: 'partnership', quote: ph.quote }, ...signals.filter((s) => s.type !== 'partnership')];
-        modeData.partnership = { quote: ph.quote };
+        if (ph) {
+          signals = [{ type: 'partnership', quote: ph.quote }, ...signals.filter((s) => s.type !== 'partnership')];
+          modeData.partnership = { quote: ph.quote };
+        } else if (['paid_freelance','explicit_request','procurement'].includes(A.cls.cls)) {
+          // A direct buyer found while searching for agencies is still a commercial request.
+          // Preserve the search-mode provenance but do not falsely label the buyer an agency.
+          modeData.directBuyer = true;
+        } else { skipRaw('not a contractor or partnership request'); continue; }
       } else if (!signals.length) {
         const hit = matches[0]?.reasons.find((x) => x.startsWith('buying signal'));
         if (hit) { const phrase = hit.replace(/^buying signal "|"$/g, ''); const sentence = text.split(/(?<=[.!?])\s+/).find((s) => s.toLowerCase().includes(phrase.toLowerCase())) ?? phrase; signals = [{ type: 'explicit_request', quote: sentence.slice(0, 280) }]; }
       }
       if (!signals.length) { skipRaw('no buying language'); continue; }
       if (av.value === 'closed') { skipRaw('opportunity closed'); continue; }
+      // Only bounded, no-credit GETs for shortlist candidates; pages blocked by robots or login stay in review.
+      const check:SourceCheck = sourceChecks < 3
+        ? (sourceChecks++, await verifyBuyerSource(env,r.url,offer?[offer]:offers,today,mode,r.published||''))
+        : {status:'unverified',reason:'Source check deferred to research (maximum three per run).',checkedAt:0,url:r.url};
+      modeData.sourceCheck=check;
+      if(check.status==='closed') { skipRaw(check.reason,'rejected','availability'); continue; }
+      av.value=check.status==='open'?'open':'unknown';
+      av.basis=check.reason;
+      facts.push({claim:check.reason,source:r.url});
       const bf = budgetFit(offer, money);
       const sc = scoreLead({ text, signals: signals as any, date, avail: av.value, today, contactEmail: '', contactIsOfficial: false, contactRole: '', contactChannels: 0, services: profile.services, audiences: profile.audiences, segment,
         offer: offer ? { name: (offer as Offer).name, relevance: matches[0].score, decisionMakers: (offer as Offer).decisionMakers, budgetFitNote: bf.note, budgetFit: bf.fit } : null });
@@ -328,7 +344,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     const row: Row = { company: company.slice(0, 160), domain, url: r.url, title: r.title.slice(0, 300), date: date.date, evidence: text.slice(0, 1500), signals, facts, assumptions, avail: av.value, country, tz: timezoneFor(country, tzOwner), segment,
       score: { total: scoreTotal, breakdown }, priority, offerId: (offer as Offer | null)?.id ?? 0, matches: matchSummary(matches), mode, track, intent, inferred, modeData, channels, status, A, dupSrcs: pendingFp?.srcs ?? [] };
     void inferredBreakdown;
-    raw('prospect', A.decision.next, 'research');
+    raw('prospect', modeData.sourceCheck?.reason || A.decision.next, 'research');
     rows.push(row); if (domain) pendingDomain.set(domain, row);
   }
 
@@ -362,7 +378,7 @@ export async function runDiscovery(env: Env, opts: DiscoveryOptions = {}): Promi
     const part = rawRows.slice(i, i + 8);
     rawStmts.push(env.DB.prepare(`INSERT INTO raw_results(run_id,url,host,title,snippet,query,mode,result_class,decision,reason,stage,created_at) VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}
       ON CONFLICT(url) DO UPDATE SET run_id=excluded.run_id,host=excluded.host,title=excluded.title,snippet=excluded.snippet,query=excluded.query,mode=excluded.mode,result_class=excluded.result_class,decision=excluded.decision,reason=excluded.reason,stage=excluded.stage
-      WHERE excluded.decision='prospect' AND raw_results.decision<>'prospect'`.replace(/\s+/g, ' '))
+      WHERE raw_results.decision<>'prospect'`.replace(/\s+/g, ' '))
       .bind(...part.flatMap((x) => [runId, x.url, x.host, x.title, x.snippet, x.query, x.mode, x.cls, x.decision, x.reason, x.stage, now()])));
   }
   rawStmts.push(env.DB.prepare("UPDATE raw_results SET prospect_id=COALESCE((SELECT id FROM prospects WHERE source_url=raw_results.url),0) WHERE run_id=? AND decision='prospect'").bind(runId));
@@ -390,6 +406,20 @@ export async function enrichProspect(env: Env, id: number) {
   const notes: string[] = [];
   let domain: string = isThirdPartyHost(p.domain || '') ? '' : p.domain;
   let researchCredits = 0;
+  // Recheck the original request BEFORE spending any contact-enrichment credit.
+  let originalCheck:SourceCheck|undefined;
+  if(p.origin==='tavily' && p.track==='explicit') {
+    originalCheck=await verifyBuyerSource(env,p.source_url,offers,new Date(),p.discovery_mode as Mode,p.published_at||'');
+    modeData.sourceCheck=originalCheck;
+    if(originalCheck.status!=='open') {
+      const data={...safeParse(p.research_json,{}),sourceCheck:originalCheck,pageText:originalCheck.text||'',researchedAt:now(),creditsUsed:0,notes:[originalCheck.reason]};
+      const state=originalCheck.status==='closed'?'done':'pending';
+      const fresh={...p,mode_data:JSON.stringify(modeData),research_json:JSON.stringify(data),research_state:state};
+      await env.DB.prepare('UPDATE prospects SET mode_data=?, research_json=?, research_state=?, review_note=?, updated_at=? WHERE id=?').bind(fresh.mode_data,fresh.research_json,state,originalCheck.reason,now(),id).run();
+      const A=assessRow(fresh,await qualifyCtx(env)); await applyAssessment(env,fresh,A);
+      return {id,status:statusFor(A.decision.queue,A.decision.stage),queue:A.decision.queue,company:p.company,domain:p.domain,contact_email:p.contact_email,availability:originalCheck.status==='closed'?'closed':'unknown',score:p.score,priority:p.priority_score,offer:A.offerName,notes:[originalCheck.reason],researchCredits:0,track:p.track,gaps:0};
+    }
+  }
   const robotsCache = new Map<string, string>();
   const robotsFor = async (host: string) => { if (!robotsCache.has(host)) robotsCache.set(host, await loadRobots(env, host)); return robotsCache.get(host)!; };
 
@@ -471,7 +501,13 @@ export async function enrichProspect(env: Env, id: number) {
 
   // Is the source page still live?
   let avail = p.availability as string; let liveText = '';
-  if (!/^zoho-mail:/.test(p.source_url)) {
+  let sourceCheck:SourceCheck|undefined;
+  if (p.origin==='tavily' && p.track==='explicit') {
+    sourceCheck=originalCheck ?? await verifyBuyerSource(env,p.source_url,offers,new Date(),p.discovery_mode as Mode,p.published_at||'');
+    modeData.sourceCheck=sourceCheck; avail=sourceCheck.status==='open'?'open':sourceCheck.status==='closed'?'closed':'unknown';
+    liveText=sourceCheck.text||''; notes.push(sourceCheck.reason);
+    facts.push({claim:sourceCheck.reason,source:p.source_url});
+  } else if (!/^zoho-mail:/.test(p.source_url)) {
     const srcHost = domainOf(p.source_url);
     const srcRobots = await robotsFor(srcHost);
     const srcAllowed = robotsAllows(srcRobots, new URL(p.source_url).pathname);
@@ -552,13 +588,13 @@ export async function enrichProspect(env: Env, id: number) {
   if (mailDomain?.status === 'no_mail') notes.push(mailDomain.reason + ' Use another published channel instead.');
   // Re-judge with everything research found. Hard eligibility comes first, then queues. Nothing is invented: unknown stays null.
   const rj = {
-    researchedAt: now(), pageText: liveText,
+    researchedAt: now(), pageText: liveText, sourceCheck,
     business: { name: p.identity_name || p.company || null, website: domain || null, sells: modeData.site?.description || modeData.site?.title || null, headline: modeData.site?.h1 || null },
     problem: signals[0]?.quote ?? modeData.problem?.quote ?? modeData.trigger?.title ?? null, relevantOffer: offer ? { name: offer.name, score: rel } : null,
     decisionMaker: p.contact_name || null, contact: { email: email || null, source: contactSource || null, channels, mailDomain }, budget: bud.amount || null, original: { url: p.source_url, title: p.source_title }, otherListings: safeParse(p.dup_sources, []),
     creditsUsed: researchCredits, notes,
   };
-  const fresh = { ...p, domain, contact_email: email, contact_source_url: contactSource, other_channels: JSON.stringify(channels), status, availability: avail, company: p.company, research_state: 'done', research_json: JSON.stringify(rj), email_kind: official ? 'published' : email ? 'guessed' : '', evidence: p.evidence };
+  const fresh = { ...p, domain, contact_email: email, contact_source_url: contactSource, other_channels: JSON.stringify(channels), status, availability: avail, company: p.company, research_state: 'done', research_json: JSON.stringify(rj), email_kind: official ? 'published' : email ? 'guessed' : '', evidence: p.evidence, mode_data: JSON.stringify(modeData) };
   const qctx = await qualifyCtx(env);
   const A = assessRow(fresh, qctx);
   if (A.identity.name && A.identity.confidence !== 'none') fresh.company = A.identity.name;
@@ -584,7 +620,7 @@ export async function previewDiscovery(env: Env, opts: DiscoveryOptions = {}) {
   const plans = planModes(modes, offers, profile.markets.length ? profile.markets : profile.locations, budget, strategy, new Set(opts.prioritizeIds ?? []), await tavilyToday(env), await recentQueries(env), new Date(), excludeDomains);
   return {
     strategy, budget, usingOffers: true, note: '', credits: plans.reduce((a, p) => a + p.credits, 0),
-    modes: plans.map((p) => ({ mode: p.mode, label: MODES[p.mode].label, track: MODES[p.mode].track, credits: p.credits, offers: p.offers.map((o) => ({ id: o.id, name: o.name, credits: o.credits, prioritized: o.prioritized, queries: o.queries.map((j) => j.q), topic: o.queries[0]?.topic ?? 'general', discussions: !!o.queries[0]?.includeDomains })) })),
+    modes: plans.map((p) => ({ mode: p.mode, label: MODES[p.mode].label, track: MODES[p.mode].track, credits: p.credits, offers: p.offers.map((o) => ({ id: o.id, name: o.name, credits: o.credits, prioritized: o.prioritized, queries: o.queries.map((j) => j.q), topic: o.queries[0]?.topic ?? 'general', discussions: !!o.queries[0]?.includeDomains, searchDetails: o.queries.map(j=>({query:j.q,timeRange:j.timeRange,domains:j.includeDomains||[],excludedDomains:j.excludeDomains||[]})) })) })),
     offers: aggregatedPlan(plans),
   };
 }

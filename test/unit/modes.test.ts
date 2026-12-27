@@ -32,7 +32,7 @@ test('trigger extraction finds the company and event from a headline, and ignore
 test('each mode builds its own kind of search: professional terms, plain-language problems, discussions, news, agencies, company sites', () => {
   const none = new Set<string>(); const go = (m: mc.Mode, n = 6) => mc.modeQueries(m, email, ['Nigeria'], n, 's', none, 'balanced', TODAY);
   const explicit = go('explicit'), problem = go('problem'), opp = go('opportunity'), partner = go('partnership'), trig = go('trigger'), rec = go('recovery');
-  assert.ok(explicit.every((j) => [...email.searchPhrases, ...email.problemPhrases].some((p) => j.q.includes(p)))); assert.ok(explicit.every((j) => j.topic === 'general' && !j.includeDomains));
+  assert.ok(explicit.every((j) => [...email.searchPhrases, ...email.problemPhrases].some((p) => j.q.includes(p)))); assert.ok(explicit.every((j) => j.topic === 'general')); assert.equal(explicit[0].timeRange,'week'); assert.ok(explicit[0].includeDomains?.includes('linkedin.com')); assert.ok(explicit.some(j=>!j.includeDomains),'larger budgets include direct procurement/company searches');
   assert.ok(problem.length >= 3 && problem.every((j) => email.problemPhrases.some((p) => j.q.includes(p)))); assert.ok(problem.every((j) => j.includeDomains?.includes('reddit.com')));
   assert.ok(opp.every((j) => /startup|company|business/.test(j.q)) && opp.every((j) => j.excludeDomains!.includes('techcabal.com')));
   assert.ok(partner.every((j) => /agency|white label|network|vendor/i.test(j.q)));
@@ -117,11 +117,14 @@ test('recovery follow-ups use only mailbox facts, contain no placeholders or pri
   assert.equal(rc.isAutomated('noreply@x.com'), true); assert.equal(rc.isAutomated('alex@blue.example'), false); assert.equal(rc.isAutomated('team@zoho.com'), true);
 });
 
-test('one-credit partnership discovery uses contractor request language and excludes known noisy directories',()=>{
+test('one-credit partnership discovery targets original recent buyer posts, with excluded domains honored',()=>{
  const p=mc.modeQueries('partnership',email,['Nigeria','International'],1,'2026-12-26',new Set(),'balanced',TODAY,['upwork.com']);
  assert.equal(p.length,1);
- assert.match(p[0].q,/agency "looking for" "email marketing" freelance contractor/);
- assert.ok(p[0].excludeDomains?.includes('upwork.com'));
- assert.ok(p[0].excludeDomains?.includes('remoterocketship.com'));
- assert.ok(p[0].excludeDomains?.includes('jobleads.com'));
+ assert.match(p[0].q,/agency "looking for" "email marketing" freelance/);
+ assert.equal(p[0].timeRange,'week');
+ assert.ok(p[0].includeDomains?.includes('linkedin.com'));
+ assert.ok(!p[0].includeDomains?.includes('upwork.com'));
+ const other=mc.modeQueries('partnership',email,['International'],1,'2026-12-26',new Set([p[0].q.toLowerCase()]),'balanced',TODAY,['linkedin.com']);
+ assert.notEqual(other[0].q,p[0].q); assert.ok(!other[0].includeDomains?.includes('linkedin.com'));
+ assert.equal(other[0].timeRange,'week');
 });

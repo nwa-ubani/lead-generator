@@ -36,7 +36,13 @@ const ARTICLE_URL = /\/(?:blog|blogs|guides?|articles?|resources?|insights?|lear
 const PROVIDER_TITLE = /\b(?:for hire\b|hire (?:a|an|the|our|top|expert|vetted|freelance)\b|hire (?:us|me)\b|find (?:a|an|the best|top|vetted)\b|(?:ai|best) [\w -]{0,30}(?:writer|copywriter) for\b|agency pricing|our services|services? \| |\| (?:agency|studio|consultancy)\b|book a (?:free )?call|get (?:a )?(?:free )?quote)\b/i;
 const PROVIDER_TEXT = /\b(?:our (?:team|writers|experts|freelancers|services|clients|vetted)|get (?:a )?(?:free )?quote|book (?:a )?(?:free )?(?:call|demo|consultation)|talk to (?:us|our)|hire (?:us|me|our)|start (?:your )?free trial|pricing plans?|from \$\d+\s?\/\s?(?:mo|month|word|article)|contact our team|we(?:'| a)re (?:a|an) (?:\w+ )?(?:agency|studio|platform|marketplace)|trusted by|match(?:ed)? (?:you )?with)\b/i;
 const PORTFOLIO_TEXT = /\b(?:my (?:work|portfolio|writing|clients|services|experience)|i(?:'m| am) a (?:freelance )?(?:writer|copywriter|editor|consultant)|hire me|writing samples?|clients? (?:include|i(?:'ve| have) worked with)|about me)\b/i;
-const REQUEST_RE = /\b(?:we(?:'| a)re (?:looking|hiring|seeking|searching|recruiting)|we need|we want to hire|(?:is|are) (?:looking|hiring|seeking|searching)|looking for (?:a|an|someone|experienced|freelance)|seeking (?:a|an|freelance|experienced|quotes?|proposals?)|wants an? |wanted:|apply (?:now|today|here|below|via|by)|to apply|how to apply|send (?:your )?(?:cv|resume|portfolio|samples|application)|submit (?:your )?(?:proposal|application|bid|quote)|(?:expressions? of interest|request for (?:proposals?|quotations?|quotes?))|hiring (?:a|an|for)|join our (?:team|roster|freelance))\b/i;
+const REQUEST_RE = /\b(?:i(?:'m| am) (?:looking|hiring|seeking|searching)|i need|we(?:'| a)re (?:looking|hiring|seeking|searching|recruiting)|we need|we want to hire|(?:is|are) (?:looking|hiring|seeking|searching)|looking for (?:a|an|someone|experienced|freelance)|seeking (?:a|an|freelance|experienced|quotes?|proposals?)|wants an? |wanted:|apply (?:now|today|here|below|via|by)|to apply|how to apply|send (?:your )?(?:cv|resume|portfolio|samples|application)|submit (?:your )?(?:proposal|application|bid|quote)|(?:expressions? of interest|request for (?:proposals?|quotations?|quotes?))|hiring (?:a|an|for)|join our (?:team|roster|freelance))\b/i;
+// Buyer-side language must not be inferred from a platform name or the word "freelance".
+const BUYER_POST_RE=/\b(?:i(?:'m| am) (?:looking|hiring|seeking|searching)|i need (?:help|a|an|someone)|we(?:'re| are) (?:looking|hiring|seeking|searching|recruiting)|we need (?:help|a|an|someone)|we want to hire|our (?:company|team|agency|brand) (?:is looking|needs|is hiring)|can anyone recommend|who can help (?:us|me)|(?:is|are) (?:looking for|seeking|hiring) (?:an?|someone|freelanc\w*|experienced|contractors?)|looking for (?:an?|someone|freelanc\w*|experienced))\b/i;
+export function isBuyerPost(url:string):boolean {
+  try { const u=new URL(url),h=domainOf(url); return (/(^|\.)linkedin\.com$/.test(h) && /\/(posts|feed\/update)\//i.test(u.pathname)) || (/(^|\.)reddit\.com$/.test(h) && /\/comments\//i.test(u.pathname)) || (h==='indiehackers.com' && /\/(post|product)\//i.test(u.pathname)) || (h==='news.ycombinator.com' && /^\/item$/.test(u.pathname)); } catch {return false;}
+}
+export const buyerPostRequest=(text:string)=>BUYER_POST_RE.test(text);
 const PROCUREMENT_RE = /\b(?:request for (?:proposals?|quotations?|quotes?|information)|RFP\b|RFQ\b|RFI\b|invitation to (?:tender|bid)|tender notice|expressions? of interest|\bEOI\b|call for (?:proposals|vendors|agencies|tenders)|procurement|vendor (?:registration|selection))/i;
 const FREELANCE_RE = /\b(?:freelanc\w*|contractor|contract basis|contract role|(?:short|long)[- ]term contract|consultant|consultancy engagement|project[- ]based|per (?:article|post|word|project|hour)|retainer|ongoing contract)\b/i;
 const PAY_RE = /(?:[$€£₦]|US\$|USD|NGN|GBP|EUR)\s?\d|\b(?:rate|rates|pay(?:s|ment)?|budget|compensation|per (?:hour|article|post|word|month|project)|\/\s?(?:hr|hour|post|article|word|month))\b/i;
@@ -71,7 +77,11 @@ export function classifyResult(p: Page, ctx: { competitors: string[]; hasOfferMa
   if (t.hub) return done('aggregator', 'high', t.reasons.filter((r) => /list|search|directory|marketplace|address/i.test(r)));
   // A problem described in a public discussion is a question, so article wording such as "what are we doing wrong" must not disqualify it.
   if (mode === 'problem' && !t.hub) { const ph = extractProblem(text); return ph ? done('problem_signal', 'medium', ['A business problem is described in a public discussion']) : done('irrelevant', 'high', ['No business problem is described']); }
-  const strongRequest = !!t.request && /\b(?:we(?:'| a)re|we need|is (?:looking|hiring|seeking)|apply|to apply|send (?:your )?|submit|expressions? of interest|request for)\b/i.test(t.request);
+  const path=(()=>{try{return new URL(p.url).pathname;}catch{return '';}})();
+  if (['explicit','partnership'].includes(mode) && ((/(^|\.)linkedin\.com$/.test(host)&&/^\/(?:in|company|school)\//i.test(path)) || (/(^|\.)reddit\.com$/.test(host)&&!isBuyerPost(p.url)))) return done('aggregator','high',['Profile or community index; open the original buyer request instead']);
+  if (isBuyerPost(p.url)&&/\b(?:i(?:'m| am) (?:open to|looking for|seeking) (?:new )?(?:clients?|work|roles?|jobs?|opportunities)|looking for my next (?:role|job)|available for freelance (?:work|projects))\b/i.test(p.text)&&! /\b(?:we are hiring|we're hiring|we need to hire)\b/i.test(p.text)) return done('provider_ad','high',['The author is offering services or looking for work, not buying']);
+  const strongRequest = !!t.request && /\b(?:i(?:'m| am| need)|we(?:'| a)re|we need|is (?:looking|hiring|seeking)|apply|to apply|send (?:your )?|submit|expressions? of interest|request for)\b/i.test(t.request);
+  if (isBuyerPost(p.url) && !buyerPostRequest(p.text) && !PROCUREMENT_RE.test(p.text)) return done('irrelevant','high',['Public post does not show a buyer asking for help; a headline or freelance keyword is not enough']);
   if (t.portfolio) return done('competitor', 'medium', ['A freelancer or agency selling the same kind of service on their own site']);
   if (t.article && !(strongRequest && isListingHost(host))) return done('educational_article', 'high', t.reasons.filter((r) => /article|guide/i.test(r)));
   if (t.provider && !(strongRequest && isListingHost(host))) return done('provider_ad', 'medium', t.reasons.filter((r) => /advertis/i.test(r)));
@@ -83,7 +93,7 @@ export function classifyResult(p: Page, ctx: { competitors: string[]; hasOfferMa
   if (PROCUREMENT_RE.test(text)) return done('procurement', 'high', ['The text describes a formal procurement process']);
   if (FIRST_PERSON_AGENCY.test(text) && !t.listing) return done('explicit_request', 'medium', ['A business asks for an agency, vendor or consultant']);
   const freelance = FREELANCE_RE.test(text); const looksJob = t.listing || !!t.request;
-  if (freelance && looksJob && (!!t.request || t.listing)) return done('paid_freelance', PAY_RE.test(text) ? 'high' : 'medium', [PAY_RE.test(text) ? 'A freelance or contract opportunity with pay information' : 'A freelance or contract opportunity (pay not stated)']);
+  if (freelance && looksJob && (!!t.request || (t.listing && !isBuyerPost(p.url)))) return done('paid_freelance', PAY_RE.test(text) ? 'high' : 'medium', [PAY_RE.test(text) ? 'A freelance or contract opportunity with pay information' : 'A freelance or contract opportunity (pay not stated)']);
   if (strongRequest) return done('explicit_request', 'medium', ['The text is an explicit request for help']);
   return done('irrelevant', 'medium', ['No buying language: the page is about the topic, not a request to buy']);
 }
@@ -177,7 +187,7 @@ export { WORK_AUTH_COUNTRIES };
 
 // ---------- availability ----------
 export interface Availability { status: 'open' | 'listing_live' | 'unknown' | 'stale' | 'closed'; basis: string; deadline: string }
-const CLOSED_RE = /(no longer accepting|applications? (?:are |is )?(?:now )?closed|position (?:has been )?filled|(?:deadline|closing date) (?:has )?passed|this (?:job|listing|opportunity|tender|rfp|role) (?:is|has) (?:closed|expired|been filled)|submissions? closed|expired|no longer (?:available|open))/i;
+const CLOSED_RE = /(\b(?:opportunity|role|job|vacancy|position|listing|applications?|submissions?)\s*[:–—-]?\s*(?:now\s+)?closed\b|\b(?:hiring|applications?) (?:has |have )?ended\b|no longer accepting|applications? (?:are |is )?(?:now )?closed|position (?:has been )?filled|(?:deadline|closing date) (?:has )?passed|this (?:job|listing|opportunity|tender|rfp|role) (?:is|has) (?:closed|expired|been filled)|submissions? closed|expired|no longer (?:available|open))/i;
 const OPEN_RE = /\b(?:applications? (?:are )?(?:now )?(?:open|being accepted)|accepting (?:applications|proposals|submissions|pitches)|(?:apply|submit)(?: your \w+)? (?:now|today|by)|open until|rolling (?:basis|applications)|applications? always open)\b/i;
 /** "Likely open" is never inferred from a recent publication date. Only stated deadlines, explicit acceptance wording or a closed notice count. */
 export function judgeAvailability(text: string, publishedAt: string, today: Date, pageLive?: boolean): Availability {
@@ -185,6 +195,7 @@ export function judgeAvailability(text: string, publishedAt: string, today: Date
   const dl = text.match(/(?:deadline|closing date|apply by|submit(?:ted)? by|due(?: date)?|open until|closes?(?: on)?)[:\s]+(\d{4}-\d{2}-\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9}\.? \d{4})/i);
   if (dl) { const d = new Date(dl[1]); if (!isNaN(+d) && d.getFullYear() >= 2000) { const iso = d.toISOString().slice(0, 10); return +d < +today - 86400000 ? { status: 'closed', basis: `Stated deadline ${iso} has passed.`, deadline: iso } : { status: 'open', basis: `Stated deadline ${iso} is still ahead.`, deadline: iso }; } }
   const age = publishedAt ? (+today - +new Date(publishedAt)) / 86400000 : -1;
+  if (age > 30 && !pageLive) return { status: 'stale', basis: `Published ${Math.round(age)} days ago; search snippet does not confirm a current request.`, deadline: '' };
   if (OPEN_RE.test(text)) return { status: 'open', basis: 'The text states that applications are open.', deadline: '' };
   if (age > 60) return { status: 'stale', basis: `Published ${Math.round(age)} days ago with no deadline or open notice.`, deadline: '' };
   if (pageLive) return { status: 'listing_live', basis: 'The source page still loads. That does not prove the role is open.', deadline: '' };

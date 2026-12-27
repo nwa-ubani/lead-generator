@@ -22,7 +22,7 @@ export interface Seller {
 export interface Facts {
   cls: Classification; geo: Geo; employment: Employment; pay: Pay; identity: Identity; availability: Availability;
   host: string; text: string; relevance: number; offerName: string; requestQuote: string; hasEmail: boolean; contactRoute: ContactRoute; researched: boolean;
-  track: string;
+  track: string; sourceVerification?: 'open'|'closed'|'unverified';
 }
 export interface Decision {
   queue: Queue; eligible: 'yes' | 'no' | 'check'; stage: 'classification' | 'eligibility' | 'identity' | 'qualification' | 'research' | 'contact';
@@ -64,6 +64,11 @@ export function evaluate(f: Facts, s: Seller): Decision {
   if (job && (f.availability.status === 'unknown' || f.availability.status === 'listing_live')) unsure.push(f.availability.basis);
   if (needsIdentity) unsure.push(f.identity.name ? `The business behind the listing ("${f.identity.name}") is not confirmed.` : 'The business behind the listing is not named.');
   // 4. queues
+  // The stricter gate applies to web-discovered explicit buyer requests only.
+  // Researching a business does not prove its original request is active or internationally eligible.
+  if(job && f.sourceVerification!==undefined && (f.sourceVerification!=='open'||geoUnsure)) {
+    return {queue:'research',eligible:'check',stage:'research',reasons:unsure.length?unsure:['Original buyer request needs current verification.'],next:'Verify the original request and supplier eligibility before drafting outreach.',dims:d};
+  }
   const route = f.contactRoute;
   const sure = !unsure.length && f.researched;
   // Identity must be confirmed. Other open points block only until research has looked at them, after which they stay as caveats.

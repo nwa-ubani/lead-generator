@@ -11,6 +11,7 @@ import { hasPublishedContact } from './contact-integrity.ts';
 import { getSetting } from './settings.ts';
 import { creditsUsedToday, dailyLimit, today as tavilyToday } from './tavily.ts';
 import { enrichProspect, competitorDomains } from './discovery.ts';
+import { sourceCheckFresh, type SourceCheck } from './buyer-source.ts';
 import { businessProspectScope } from './staging.ts';
 
 const LIVE = new Set(['discovered', 'needs_contact', 'qualified']);
@@ -23,8 +24,11 @@ export async function qualifyCtx(env: Env) {
 
 export function assessRow(p: any, ctx: Awaited<ReturnType<typeof qualifyCtx>>): Assessment {
   const rj = safeJson(p.research_json);
+  const check:SourceCheck|undefined = rj.sourceCheck || safeJson(p.mode_data).sourceCheck;
+  const sourceVerification = p.origin==='tavily' && p.track==='explicit' ? (check?.status==='closed'?'closed':sourceCheckFresh(check,now())?'open':'unverified') : undefined;
   return assess({
-    url: p.source_url, title: p.source_title, text: (p.evidence || '') + ' ' + (rj.pageText || ''), published: p.published_at, mode: (p.discovery_mode || 'explicit') as any, track: p.track,
+    url: p.source_url, title: p.source_title, text: sourceVerification==='open'&&check?.text?check.text:(p.evidence || '') + ' ' + (rj.pageText || ''), published: p.published_at, mode: (p.discovery_mode || 'explicit') as any, track: p.track,
+    sourceVerification, pageLive:sourceVerification==='open',
     contactEmail: knownNoMail(p) ? '' : p.contact_email || '', emailPublished: hasPublishedContact(p) && !knownNoMail(p), channels: safeJson(p.other_channels, []), researched: p.research_state === 'done',
     officialDomain: p.domain && !isThirdPartyHost(p.domain) && p.research_state === 'done' ? p.domain : '', companyOverride: p.research_state === 'done' && p.company && !/^(Unknown|Unidentified)/.test(p.company) ? p.company : '',
   }, ctx);

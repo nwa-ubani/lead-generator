@@ -11,7 +11,7 @@ function target(env: Env, url: string): string | null {
   if (env.ALLOW_INSECURE_PROVIDER_URLS === '1' && env.TEST_SITE_BASE) {
     return env.TEST_SITE_BASE.replace(/\/+$/, '') + '/' + u.hostname + u.pathname + u.search;
   }
-  if (u.protocol !== 'https:' || !safePublicHost(u.hostname)) return null;
+  if (u.protocol !== 'https:' || !safePublicHost(u.hostname) || u.username || u.password || u.port) return null;
   return u.href;
 }
 
@@ -20,7 +20,16 @@ export async function fetchPage(env: Env, url: string, maxBytes = 300_000): Prom
   const t = target(env, url);
   if (!t) return null;
   try {
-    const res = await fetch(t, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' }, redirect: 'follow', signal: AbortSignal.timeout(8000) });
+    // Validate each redirect before a request is made, never follow an untrusted private URL.
+    let next=t; let res:Response; let redirects=0;
+    while (true) {
+      res = await fetch(next, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' }, redirect: 'manual', signal: AbortSignal.timeout(8000) });
+      if (![301,302,303,307,308].includes(res.status)) break;
+      const loc=res.headers.get('location'); if(!loc||++redirects>3) return null;
+      const dest=new URL(loc,next); const approved=target(env,dest.href);
+      if(!approved || (env.TEST_SITE_BASE===undefined && dest.hostname.replace(/^www\./,'')!==new URL(t).hostname.replace(/^www\./,''))) return null;
+      next=approved;
+    }
     if (env.TEST_SITE_BASE === undefined) {
       const final = new URL(res.url);
       if (final.protocol !== 'https:' || !safePublicHost(final.hostname)) return null;

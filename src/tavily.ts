@@ -42,6 +42,7 @@ export interface SearchOpts {
   includeDomains?: string[];
   excludeDomains?: string[];
   purpose?: 'discovery' | 'research';
+  strictPublicationDate?: boolean;
 }
 
 export function tavilyUrl(env: Env) {
@@ -61,8 +62,11 @@ export async function tavilySearch(env: Env, o: SearchOpts): Promise<TavilyResul
     include_answer: false,
     include_raw_content: false,
   };
-  if (o.timeRange) body.time_range = o.timeRange;
-  if (o.includeDomains?.length) body.include_domains = o.includeDomains;
+  // General topic does not return publication dates by default. The recent buyer-post
+  // lane also excludes unknown-date results, so a search-index refresh isn't treated as a new request.
+  if(o.timeRange) { body.time_range=o.timeRange; body.include_published_date=true; }
+  if(o.strictPublicationDate) body.filter_by_published_date=true;
+  if (o.includeDomains?.length) { body.include_domains = o.includeDomains; body.include_domains_mode='restrict'; }
   if (o.excludeDomains?.length) body.exclude_domains = o.excludeDomains;
   let res: Response;
   try {

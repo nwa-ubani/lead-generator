@@ -9,7 +9,7 @@ import { domainOf } from './util.ts';
 export interface AssessInput {
   url: string; title: string; text: string; published?: string; mode: Mode; track?: string;
   contactEmail?: string; emailPublished?: boolean; channels?: string[]; researched?: boolean; pageLive?: boolean;
-  officialDomain?: string; companyOverride?: string;
+  officialDomain?: string; companyOverride?: string; sourceVerification?: 'open'|'closed'|'unverified';
 }
 export interface AssessCtx { offers: Offer[]; seller: Seller; competitors: string[]; today: Date }
 export interface Assessment {
@@ -28,7 +28,9 @@ export function assess(i: AssessInput, c: AssessCtx): Assessment {
   let identity = extractIdentity(i.url, i.title, i.text);
   if (i.companyOverride && identity.confidence !== 'high') identity = { name: i.companyOverride, key: normName(i.companyOverride), confidence: 'medium', basis: 'Confirmed during research', kind: identity.kind };
   if (i.officialDomain && !isThirdPartyHost(i.officialDomain)) identity = { ...identity, confidence: identity.name ? 'high' : 'medium', basis: identity.basis + '; official website ' + i.officialDomain + ' found', name: identity.name || i.officialDomain.split('.')[0] };
-  const availability = judgeAvailability(text, i.published ?? '', c.today, i.pageLive);
+  let availability = judgeAvailability(text, i.published ?? '', c.today, i.pageLive);
+  if(i.sourceVerification==='closed') availability={status:'closed',basis:'Original source no longer accepts requests.',deadline:''};
+  else if(i.sourceVerification==='unverified' && availability.status!=='closed' && availability.status!=='stale') availability={status:'unknown',basis:'Original buyer request is not verified open.',deadline:''};
   const role = [...roleTokens(i.title, identity.name)].sort().join(' ');
   const fingerprint = identity.key ? `${identity.key}|${role}`.slice(0, 160) : '';
   const emails = i.contactEmail ? [{ email: i.contactEmail, published: i.emailPublished !== false }] : [];
@@ -40,7 +42,7 @@ export function assess(i: AssessInput, c: AssessCtx): Assessment {
   const route = contactRouteFor({ emails, formUrl, contactPage, profileUrl, applyUrl: wantsApply && isThirdPartyHost(host) && !/linkedin/.test(host) ? i.url : undefined, guessed: i.contactEmail && i.emailPublished === false ? i.contactEmail : undefined });
   const decision = evaluate({
     cls, geo, employment, pay, identity, availability, host, text, relevance, offerName: best?.name ?? '', requestQuote: cls.signals.request,
-    hasEmail: !!i.contactEmail, contactRoute: route.route, researched: !!i.researched, track: i.track ?? 'explicit',
+    sourceVerification: i.sourceVerification, hasEmail: !!i.contactEmail, contactRoute: route.route, researched: !!i.researched, track: i.track ?? 'explicit',
   }, c.seller);
   return { cls, decision, offerId: best?.offerId ?? 0, offerName: best?.name ?? '', relevance, matches, identity, fingerprint, employment, geo, pay, availability, route, segment };
 }

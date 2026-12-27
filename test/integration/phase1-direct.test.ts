@@ -41,6 +41,7 @@ test('Phase 1 actual Worker API: publish evidence, sync deep history, exact repl
     const url=new URL(String(input));
     if (url.host==='127.0.0.1:9202') {
       const date=new Date(Date.now()-86400000).toISOString();
+      const payload=JSON.parse(String(init?.body)); assert.equal(payload.search_depth,'basic'); assert.ok(payload.time_range);
       return Response.json({results:[
         {title:'Lifecycle email copywriter at Solombo',url:'https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter',content:'Solombo is looking for a paid freelance email marketing consultant for lifecycle emails. Worldwide applicants welcome. Budget $3000. Apply now.',published_date:date},
         {title:'Same listing',url:'https://wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter?utm_source=search',content:'Duplicate',published_date:date},
@@ -53,6 +54,7 @@ test('Phase 1 actual Worker API: publish evidence, sync deep history, exact repl
       if(path.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
       if(path==='/acme.example/')return new Response('<a href="/enquiries/business">Contact our team</a><script>var hidden="growth@acme.example"</script>',{headers:{'Content-Type':'text/html'}});
       if(path==='/acme.example/enquiries/business')return new Response('<a href="mailto:marketing@acme.example">Marketing enquiries</a>',{headers:{'Content-Type':'text/html'}});
+      if(path==='/wethefreelancers.com/opportunities/solombo-lifecycle-email-copywriter')return new Response('<main>Solombo is looking for a paid freelance email marketing consultant for lifecycle emails. Worldwide applicants welcome. Budget $3000. Apply now.</main>',{headers:{'Content-Type':'text/html'}});
       if(path==='/acme.example/rfp')return new Response('We are looking for a freelance email marketing consultant. Budget $3000. Apply now.',{headers:{'Content-Type':'text/html'}});
       return new Response('Not found',{status:404});
     }
@@ -281,4 +283,53 @@ test('Discovery funnel uses only logged search-acquired prospects; staging QA st
    const dashboard=await req('GET','/api/dashboard');assert.equal(dashboard.excludedTestProspects,2);assert.equal(dashboard.prospects.replied,1);assert.equal(dashboard.prospects.won??0,0);assert.equal(dashboard.sales.paid,0);
    const saved=await req('GET','/api/prospects/'+qa);assert.equal(saved.prospect.company,'STAGING QA — Personal test recipient');
  } finally {db.sqlite.close();}
+});
+
+test('Fresh buyer discovery uses a capped week search, verifies original sources, and preserves credits on blocked research',async()=>{
+ const db=new LocalD1();const env={DB:db as unknown as D1Database,MASTER_KEY:Buffer.alloc(32,9).toString('base64'),SETUP_TOKEN:'test-only-fresh-buyer-token-12345',ENV_NAME:'staging',STAGING_TEST_SENDER:'notify@example.test',STAGING_TEST_RECIPIENT:'owner@example.test',TAVILY_DAILY_HARD_CAP:'3',ALLOW_INSECURE_PROVIDER_URLS:'1',TAVILY_BASE_URL_OVERRIDE:'http://127.0.0.1:9202/search',TEST_SITE_BASE:'http://127.0.0.1:9203'} as Env;
+ let cookie='',calls=0,send=0;const paths:string[]=[];
+ const oldFetch=globalThis.fetch;
+ const date=new Date(Date.now()-86400000).toISOString();
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(String(input)); paths.push(u.pathname);
+  if(u.port==='9202'){
+   calls++;const b=JSON.parse(String(init?.body));assert.equal(b.search_depth,'basic');assert.equal(b.time_range,'week');assert.equal(b.include_published_date,true);assert.equal(b.filter_by_published_date,true);assert.equal(b.include_domains_mode,'restrict');assert.ok(b.include_domains.includes('linkedin.com'));assert.ok(b.include_domains.includes('reddit.com'));
+   return Response.json({results:[
+    {title:'ExampleCo is looking for a freelance email marketing specialist',url:'https://www.linkedin.com/posts/example-buyer-123456789',content:'ExampleCo is looking for a freelance email marketing specialist. Worldwide. Apply now.',published_date:date},
+    {title:'ClosedCo is looking for a freelance email marketing specialist',url:'https://www.linkedin.com/posts/example-closed-123456790',content:'ClosedCo is looking for a freelance email marketing specialist. Worldwide. Apply now.',published_date:date},
+    {title:'Profile | LinkedIn',url:'https://www.linkedin.com/in/exampleprofile',content:'I am looking for a freelance email marketing specialist. Worldwide. Apply now.',published_date:date},
+   ]});
+  }
+  if(u.port==='9203'){
+   if(u.pathname.endsWith('/robots.txt'))return new Response('User-agent: *\nAllow: /',{headers:{'Content-Type':'text/plain'}});
+   if(u.pathname.includes('example-closed'))return new Response('<main>Opportunity Closed. ClosedCo is looking for a freelance email marketing specialist. Worldwide. Apply now.</main>',{headers:{'Content-Type':'text/html'}});
+   if(u.pathname.includes('example-buyer'))return new Response('<main>Sign in to view this post.</main>',{headers:{'Content-Type':'text/html'}});
+  }
+  if(init?.method==='POST')send++;
+  throw Error('Unexpected external request '+u.host+u.pathname);
+ };
+ const req=async(method:string,path:string,body?:unknown)=>{
+  const r=await worker.fetch(new Request('https://staging.example'+path,{method,headers:{'X-GMNC':'1',Cookie:cookie,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)}),env);
+  if(r.headers.get('Set-Cookie'))cookie=r.headers.get('Set-Cookie')!.split(';')[0];return {status:r.status,j:await r.json() as any};
+ };
+ const ok=async(method:string,path:string,body?:unknown)=>{const r=await req(method,path,body);assert.ok(r.status<300,JSON.stringify(r));return r.j;};
+ try{
+  await ok('POST','/api/auth/setup',{email:'owner@example.test',password:'password for staging test only',setup_token:env.SETUP_TOKEN});
+  await ok('POST','/api/auth/login',{email:'owner@example.test',password:'password for staging test only'});
+  await ok('PUT','/api/settings',{tavily_api_key:'mock-tavily-key',discovery_credit_budget:'1',research_reserve:'1'});
+  await ok('POST','/api/offers/seed-grownownow',{});
+  const offer=db.sqlite.prepare("SELECT id FROM offers WHERE name LIKE 'Email marketing%'").get()!.id;
+  const opts={modes:['partnership'],offerIds:[offer],maxQueries:1};
+  const preview=await ok('POST','/api/discovery/preview',opts);assert.equal(preview.credits,1);assert.equal(preview.modes[0].offers[0].searchDetails[0].timeRange,'week');assert.equal(calls,0);
+  const out=await ok('POST','/api/discovery/run',opts);assert.equal(calls,1);assert.equal(out.created,1);
+  const raw=(await ok('GET','/api/qualification/raw')).results;
+  assert.equal(raw.find((r:any)=>r.url.includes('example-closed')).decision,'rejected');assert.match(raw.find((r:any)=>r.url.includes('example-closed')).reason,/closed/i);
+  assert.equal(raw.find((r:any)=>r.url.includes('exampleprofile')).decision,'source');
+  const p=raw.find((r:any)=>r.url.includes('example-buyer'));assert.equal(p.decision,'prospect');
+  const stored=(await ok('GET','/api/prospects/'+p.prospect_id)).prospect;
+  assert.equal(stored.availability,'unknown');assert.equal(stored.mode_data.sourceCheck.status,'unverified');assert.equal(stored.queue,'research');
+  const re=await ok('POST','/api/prospects/'+p.prospect_id+'/research',{});assert.equal(re.queue,'research');assert.equal(re.researchCredits,0);assert.equal(calls,1);
+  const draft=await req('POST','/api/prospects/'+p.prospect_id+'/draft',{});assert.equal(draft.status,409);assert.match(draft.j.error,/original buyer request/i);
+  assert.equal(send,0);const f=await ok('GET','/api/qualification/funnel');assert.equal(f.credits.used,1);assert.equal(f.stages.find((s:any)=>s.key==='qualified').n,0);
+ }finally{globalThis.fetch=oldFetch;db.sqlite.close();}
 });

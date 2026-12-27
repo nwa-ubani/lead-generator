@@ -11,6 +11,7 @@ import { matchOffers } from './offers-core.ts';
 import { businessMailDomain, hasPublishedContact } from './contact-integrity.ts';
 import { checkMailDomain, knownNoMail } from './mail-domain.ts';
 import { isStaging } from './staging.ts';
+import { sourceCheckFresh } from './buyer-source.ts';
 import { isThirdPartyHost } from './classify.ts';
 
 export type Mode = 'manual' | 'batch' | 'autopilot';
@@ -42,6 +43,12 @@ export async function setMode(env: Env, mode: string) {
 }
 
 /** Rules every message must pass at approval time AND again at send time. Returns blocking reasons. */
+function currentBuyerEvidence(p:any):boolean {
+  if(p.origin!=='tavily'||p.track!=='explicit') return true;
+  let mode:any={}, research:any={};
+  try{mode=JSON.parse(p.mode_data||'{}');research=JSON.parse(p.research_json||'{}');}catch{return false;}
+  return sourceCheckFresh(research.sourceCheck||mode.sourceCheck,now()) && ['contactable','outreach_ready'].includes(p.queue) && p.eligibility==='yes';
+}
 export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
   const why: string[] = [];
   const to = normEmail(m.to_email);
@@ -49,6 +56,7 @@ export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
   if (to !== normEmail(p.contact_email || '')) why.push('The prospect contact changed after drafting; create a new draft');
   if (knownNoMail(p)) why.push('Research found that the recipient domain does not accept mail. Recheck the contact or use another channel.');
   if (m.kind !== 'reply' && !hasPublishedContact(p)) why.push('No evidenced public contact email');
+  if (m.kind==='initial'&&!currentBuyerEvidence(p)) why.push('Original buyer request must be verified open and eligible within the last seven days');
   if (m.kind !== 'reply' && (p.queue === 'rejected' || p.availability === 'closed')) why.push('Opportunity is closed or rejected');
   const dead = m.kind === 'reply' ? ['declined', 'bounced', 'unsubscribed', 'rejected', 'duplicate'] : ['replied', 'declined', 'bounced', 'unsubscribed', 'won', 'lost', 'rejected', 'duplicate', 'in_conversation', 'quote_sent'];
   if (dead.includes(p.status)) why.push('Prospect status is ' + p.status);
@@ -73,6 +81,7 @@ export async function eligibility(env: Env, m: any, p: any): Promise<string[]> {
 export async function createDraft(env: Env, prospectId: number, step: 'initial' | 'followup1' | 'followup2' = 'initial') {
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE id=?').bind(prospectId).first<any>();
   if (!p) throw new HttpError(404, 'Prospect not found');
+  if (step==='initial'&&!currentBuyerEvidence(p)) throw new HttpError(409,'Verify that the original buyer request is open and eligible before drafting.');
   if (p.queue === 'rejected') throw new HttpError(409, 'This prospect was rejected' + (p.reject_reason ? ': ' + p.reject_reason : '') + ' Restore it first if you disagree.');
   if (!p.contact_email) throw new HttpError(400, 'No verified public contact email. Run research first or add one with its source.');
   if (knownNoMail(p)) throw new HttpError(409, 'This email domain was found not to accept mail. Research another published contact or use a form.');
