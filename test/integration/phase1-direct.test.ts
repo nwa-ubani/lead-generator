@@ -379,6 +379,20 @@ test('Source radar: authenticated isolated staging ledger, dedupe and no provide
   assert.equal(ff.opportunities[0].sourceUrl,'https://buyer.example/rfp');assert.equal(ff.opportunities[0].buyer,'Mock Buyer');assert.equal(ff.opportunities[0].status,'qualified_review');
   assert.ok(!JSON.stringify(ff).includes('team@buyer.example'));assert.ok(!JSON.stringify(ff).includes('Updated review'));assert.ok(!JSON.stringify(ff).includes('Another lot'));
   const forbidden=await worker.fetch(new Request('https://stage.example/api/source-intake',{headers:{Authorization:'Bearer '+key}}),{...env,OFFICE_BUYER_FEED_KEY:key});assert.equal(forbidden.status,401);
+  await good('POST','/api/source-intake',{records:[
+    {...record,buyer:'Mock problem business',title:'Observed onboarding problem',url:'https://problem.example/post',reference:'problem',type:'problem_signal',publishedOn:date},
+    {...record,buyer:'Mock warm business',title:'Owner-confirmed warm discussion',url:'https://warm.example/',reference:'warm',type:'warm_conversation'},
+    {...record,buyer:'Mock problem business',title:'Second signal',url:'https://problem.example/post2',reference:'problem2',type:'problem_signal',publishedOn:date}]});
+  pipeline=await good('GET','/api/source-intake/pipeline');
+  assert.equal(pipeline.stats.ready,1);assert.equal(pipeline.stats.reviewed,2);
+  assert.equal(pipeline.stats.problems,1);assert.equal(pipeline.stats.warm,1);
+  assert.equal(pipeline.problems[0].status,'problem_review');assert.equal(pipeline.warm[0].status,'warm_review');
+  const safeFeed=await (await feed()).json() as any;
+  assert.equal(safeFeed.stats.reviewed,2);assert.equal(safeFeed.stats.qualified,1);
+  assert.ok(!JSON.stringify(safeFeed).includes('Mock warm business'));
+  assert.ok(!JSON.stringify(safeFeed).includes('Mock problem business'));
+  // Same test address is deliberately shared; these lanes are suppressed too.
+
 
   const second={...record,url:'https://buyer.example/another',reference:'lot-3',title:'Another qualified lot'};
   await good('POST','/api/source-intake',{records:[second]});
@@ -399,7 +413,7 @@ test('Source radar: authenticated isolated staging ledger, dedupe and no provide
   assert.equal((db.sqlite.prepare('SELECT count(*) n FROM messages').get() as any).n,0);
   assert.equal((db.sqlite.prepare('SELECT count(*) n FROM search_usage').get() as any).n,0);
   db.sqlite.prepare("INSERT INTO suppressions(value,kind,reason,source,created_at) VALUES(?,'email','replied','mock',0)").run('team@buyer.example');
-  r=await good('GET','/api/source-intake');assert.equal(r.stats.reviewReady,0);assert.equal(r.stats.blocked,3);
+  r=await good('GET','/api/source-intake');assert.equal(r.stats.reviewReady,0);assert.equal(r.stats.blocked,6);
   pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);
  }finally{globalThis.fetch=old;db.sqlite.close();}
 });

@@ -40,3 +40,18 @@ test('direct requests without due date need original, recently published and ver
  assert.throws(()=>normalizeSource({...row,type:'agency contract'},t),/Invalid request type/);
  assert.throws(()=>normalizeSource({...row,route:'published email'},t),/Invalid response route/);
 });
+
+test('problem-aware and warm sources are always review-only, even with apparently complete qualification fields',()=>{
+ const p=normalizeSource({...source,type:'problem_signal',publishedOn:'2026-12-18'},t);
+ assert.equal(evaluateSource(p,t).status,'problem_review');
+ assert.equal(evaluateSource(p,t).open,false);
+ assert.equal(evaluateSource(p,t).reachable,false);
+ assert.equal(evaluateSource({...p,source:'aggregator'},t).status,'research');
+ assert.equal(evaluateSource({...p,publishedOn:'2026-11-01'},t).status,'research');
+ assert.equal(evaluateSource(p,t,true).status,'blocked');
+ const w=normalizeSource({...source,type:'warm_conversation'},t);
+ assert.equal(evaluateSource(w,t).status,'warm_review');
+ assert.equal(evaluateSource(w,t).open,false);
+ assert.equal(evaluateSource({...w,availability:'closed'},t).status,'rejected');
+ assert.equal(evaluateSource({...w,checkedOn:'2026-11-01'},t).status,'research');
+});

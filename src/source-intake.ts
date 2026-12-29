@@ -6,7 +6,7 @@ import { validEmail, normEmail, now } from './util.ts';
 import { safePublicHost } from './discovery-core.ts';
 import { businessMailDomain } from './contact-integrity.ts';
 const PREFIX = 'source_intake:v1:';
-const TYPES = ['procurement','buyer_request','agency_contract','staff_job','other'] as const;
+const TYPES = ['procurement','buyer_request','agency_contract','staff_job','other','problem_signal','warm_conversation'] as const;
 const FIT = ['confirmed','partial','none','unknown'] as const;
 const ELIGIBILITY = ['confirmed','excluded','unknown'] as const;
 const ROUTE = ['published_email','public_form','published_dm','paid_marketplace','none'] as const;
@@ -66,6 +66,19 @@ export function evaluateSource(r:Row,t:number,blocked=false) {
   const open=!closed&&fresh&&sourceVerified&&r.availability==='open'&&((!!r.deadline&&r.deadline>today)||datedDirect);
   const buyerRequest=['procurement','buyer_request','agency_contract'].includes(r.type);
   const reachable=['published_email','public_form','published_dm'].includes(r.route)&&!!r.contactEvidence&&!!r.contact;
+  // Pain and prior conversations are separate review-only lanes; they can never
+  // pass the explicit-request gate, even if all other fields are confirmed.
+  const isSignal=r.type==='problem_signal', isWarm=r.type==='warm_conversation';
+  if(isSignal||isWarm){
+    const current=age>=0&&age<=30;
+    const recentSignal=pubAge>=0&&pubAge<=30;
+    let status=isWarm?'warm_review':'problem_review';
+    let reason=isWarm?'Existing conversation; verify latest response and interest before any proposed next step.':'Observed business problem; buying intent and budget are not established.';
+    if(closed||r.fit==='none'||r.eligibility==='excluded'){status='rejected';reason='Resolved, closed or clearly outside scope.';}
+    else if(blocked){status='blocked';reason='Existing contact or suppression found; reconcile before any action.';}
+    else if(!current||(!isWarm&&(!recentSignal||r.source!=='original'))){status='research';reason='Recheck firsthand evidence and date; problem or interest may have changed.';}
+    return {status,reason,open:false,reachable:false,fresh:current,sourceVerified,blocked};
+  }
   let status='research', reason='Review source, scope, eligibility and access.';
   if(closed){status='rejected';reason='Closed or deadline passed.';}
   else if(!buyerRequest){status='rejected';reason='Not an explicit commercial buyer request.';}
@@ -114,7 +127,7 @@ export async function listSources(env:Env){
   const urls=new Set(previous.map((x:any)=>{try{return canonicalSource(x.source_url)}catch{return ''}}));
   const records=items.map((x:any)=>{const r=JSON.parse(x.v) as Row;const e=normEmail(r.contact), domain=e.split('@')[1];const blocked=urls.has(r.url)||previousBuyers.has(buyerKey(r.buyer))||(r.route==='published_email'&&(addresses.has(e)||addresses.has('@'+domain)||previousDomains.has(businessMailDomain(e))));
     return {...r,id:x.k.slice(PREFIX.length),updatedAt:x.updated_at,...evaluateSource(r,t,blocked)};});
-  const stats={reviewed:records.length,uniqueBuyers:new Set(records.map(x=>x.buyer.toLowerCase())).size,open:records.filter(x=>x.open).length,reachable:records.filter(x=>x.open&&x.reachable).length,reviewReady:records.filter(x=>x.status==='review_ready').length,potential:records.filter(x=>x.open&&x.reachable&&x.status==='research').length,rejected:records.filter(x=>x.status==='rejected').length,blocked:records.filter(x=>x.status==='blocked').length,creditsUsed:0};
+  const stats={reviewed:records.length,problemSignals:records.filter(x=>x.status==='problem_review').length,warmConversations:records.filter(x=>x.status==='warm_review').length,uniqueBuyers:new Set(records.map(x=>x.buyer.toLowerCase())).size,open:records.filter(x=>x.open).length,reachable:records.filter(x=>x.open&&x.reachable).length,reviewReady:records.filter(x=>x.status==='review_ready').length,potential:records.filter(x=>x.open&&x.reachable&&x.status==='research').length,rejected:records.filter(x=>x.status==='rejected').length,blocked:records.filter(x=>x.status==='blocked').length,creditsUsed:0};
   const bySource=Object.entries(records.reduce<Record<string,{reviewed:number,open:number,reviewReady:number}>>((a,r)=>{const c=a[r.sourceFamily]??={reviewed:0,open:0,reviewReady:0};c.reviewed++;if(r.open)c.open++;if(r.status==='review_ready')c.reviewReady++;return a;},{})).map(([name,v])=>({name,...v}));
   return {records,stats,bySource};
 }
@@ -143,5 +156,13 @@ export async function listSourcePipeline(env:Env) {
     keys.forEach(k=>seen.add(k));
     ready.push({...row,offerId:offer.id,stage:'qualified_review',next:row.type==='procurement'?'Review the original submission instructions, required samples and scope. Prepare the required proposal only; do not send a generic pitch.':'Review the original request and prior contact history, prepare a tailored response for approval.',brief:{buyer:row.buyer,request:row.title,source:row.url,scope:row.fitNotes,eligibility:row.eligibilityNotes,budget:row.budget||'Not published',deadline:row.deadline||'Not stated; recheck before contact',responseRoute:row.route,contact:row.contact,evidence:row.evidence,notes:row.notes}});
   }
-  return {ready,held,stats:{reviewed:records.length,ready:ready.length,held:held.length,creditsUsed:0}};
+  const reviewOnly=records.filter(x=>['problem_signal','warm_conversation'].includes(x.type));
+  const byLane=(type:Row['type'])=>{
+    const seen=new Set<string>();
+    return reviewOnly.filter(x=>x.type===type).sort((a,b)=>b.checkedOn.localeCompare(a.checkedOn)||a.id.localeCompare(b.id)).filter(x=>{
+      const k=buyerKey(x.buyer);if(seen.has(k))return false;seen.add(k);return true;
+    });
+  };
+  const problems=byLane('problem_signal'), warm=byLane('warm_conversation');
+  return {ready,held,problems,warm,stats:{reviewed:records.filter(x=>!['problem_signal','warm_conversation'].includes(x.type)).length,ready:ready.length,held:held.length,problems:problems.length,warm:warm.length,creditsUsed:0}};
 }
