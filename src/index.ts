@@ -21,6 +21,7 @@ import { constantTimeEqual } from './crypto.ts';
 import { ASSETS } from './assets.generated.ts';
 import { isStaging, businessProspectScope } from './staging.ts';
 import { importSources, listSources, listSourcePipeline } from './source-intake.ts';
+import { officeBuyerFeed } from './office-buyer-feed.ts';
 
 const SEC_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -96,6 +97,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (ASSETS[path] && !path.endsWith('.html')) return asset(path);
     return new Response('Not found', { status: 404 });
   }
+
+  // Narrow staging-only read capability: never reuse owner/session/job credentials.
+  if (path === '/api/office/buyer-feed') return officeBuyerFeed(req,env);
 
   // ---- scheduled-job endpoint (shared secret) ----
   if (path === '/api/jobs/run' && method === 'POST') {

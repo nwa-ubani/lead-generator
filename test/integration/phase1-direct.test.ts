@@ -368,12 +368,24 @@ test('Source radar: authenticated isolated staging ledger, dedupe and no provide
   db.sqlite.prepare("INSERT INTO offers(name,status,created_at,updated_at) VALUES('CRM automation','active',0,0)").run();
   pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,1);
   assert.equal(pipeline.ready[0].brief.buyer,'Mock Buyer');assert.match(pipeline.ready[0].next,/proposal/i);
+  const key='ab'.repeat(32);
+  const feed=async(method='GET',token=key,override:Partial<Env>={})=>worker.fetch(new Request('https://stage.example/api/office/buyer-feed',{method,headers:{Authorization:'Bearer '+token}}),{...env,OFFICE_BUYER_FEED_KEY:key,...override});
+  assert.equal((await feed('GET','wrong')).status,401);
+  assert.equal((await feed('GET',key,{OFFICE_BUYER_FEED_KEY:undefined})).status,401);
+  assert.equal((await feed('GET',key,{ENV_NAME:'production'})).status,404);
+  assert.equal((await feed('POST')).status,405);
+  const feedResult=await feed();assert.equal(feedResult.status,200);assert.equal(feedResult.headers.get('Cache-Control'),'no-store');
+  const ff=await feedResult.json() as any;assert.equal(ff.stats.qualified,1);assert.equal(ff.stats.reviewed,2);assert.equal(ff.opportunities.length,1);
+  assert.equal(ff.opportunities[0].sourceUrl,'https://buyer.example/rfp');assert.equal(ff.opportunities[0].buyer,'Mock Buyer');assert.equal(ff.opportunities[0].status,'qualified_review');
+  assert.ok(!JSON.stringify(ff).includes('team@buyer.example'));assert.ok(!JSON.stringify(ff).includes('Updated review'));assert.ok(!JSON.stringify(ff).includes('Another lot'));
+  const forbidden=await worker.fetch(new Request('https://stage.example/api/source-intake',{headers:{Authorization:'Bearer '+key}}),{...env,OFFICE_BUYER_FEED_KEY:key});assert.equal(forbidden.status,401);
+
   const second={...record,url:'https://buyer.example/another',reference:'lot-3',title:'Another qualified lot'};
   await good('POST','/api/source-intake',{records:[second]});
   pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,1);assert.equal(pipeline.stats.held,1);
   // Pausing the exact offer invalidates the ready lane, without altering the source.
   db.sqlite.prepare("UPDATE offers SET status='paused' WHERE name='CRM automation'").run();
-  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);assert.equal(pipeline.stats.held,2);
+  pipeline=await good('GET','/api/source-intake/pipeline');assert.equal(pipeline.stats.ready,0);assert.equal(pipeline.stats.held,2);assert.equal(((await (await feed()).json()) as any).opportunities.length,0);
   db.sqlite.prepare("UPDATE offers SET status='active' WHERE name='CRM automation'").run();
   // A legacy deal on the same business prevents a second handover.
   db.sqlite.prepare("INSERT INTO workspace(id,data,version,updated_at) VALUES(1,?,1,0)").run(JSON.stringify({leads:[{name:'Mock Buyer',source:'https://buyer.example/old',email:'other@buyer.example'}]}));

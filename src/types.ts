@@ -6,6 +6,8 @@ export interface Env {
   SETUP_TOKEN?: string;
   /** Shared secret for the HTTP job endpoint (cron triggers do not need it). */
   JOB_SECRET?: string;
+  /** Separate revocable read-only capability for the AI Office qualified source feed. Staging only. */
+  OFFICE_BUYER_FEED_KEY?: string;
   PILOT_MAX_INITIAL_PER_DAY?: string;
   TAVILY_DAILY_HARD_CAP?: string;
   /** Test only: allow http/localhost provider URLs so mock servers can be used. Never set in production. */
